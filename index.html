@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="et">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Videograafia — SÄHV stuudio</title>
+  <meta name="description" content="SÄHV stuudio videograafia portfoolio.">
+
+  <!-- Standalone preview only: on sahv.studio these fonts are already loaded site-wide by Webflow. -->
+  <style>
+    @font-face { font-family: "Frick 0"; src: url("https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/68836e052358ab21883fdf8b_Frick0.3-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Atkinson Hyperlegible 102"; src: url("https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/674f0f9ccb67e07ac784c9b9_Atkinson-Hyperlegible-Regular-102.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+    @font-face { font-family: Atkinsonhyperlegible; src: url("https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/6984af4d6c98639aa678013a_AtkinsonHyperlegible-Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
+    html, body { margin: 0; background: #000; }
+  </style>
+
+  <!-- Webflow: Page Settings → Custom Code → Head -->
+  <link rel="stylesheet" href="src/videography.css">
+</head>
+<body>
+
+  <!-- ============================================================
+       WEBFLOW DOM REFERENCE
+       Everything inside #sahv-video can be rebuilt with native Webflow
+       elements. JS hooks use data-svp-* attributes only; classes are
+       for styling and can be restyled freely in the Designer.
+       ============================================================ -->
+  <div id="sahv-video" class="svp-root"
+       data-svp-root
+       data-svp-default-layout="scatter"
+       data-svp-count="24"
+       data-svp-pattern="clip-{nn}.webp"
+       data-svp-aspects="16:9,9:16,1:1,4:3,2.39:1,16:9,4:5,16:9,9:16,4:3,1:1,16:9,2.39:1,9:16,16:9,4:3,4:5,16:9,1:1,9:16,16:9,2.39:1,4:3,16:9">
+
+    <div class="svp-viewport" data-svp-viewport>
+      <div class="svp-world" data-svp-world>
+
+        <!-- CENTER HUB -->
+        <div id="center-hub" class="svp-hub" data-svp-hub>
+
+          <!-- Corner links (pinned inside the hub corners) -->
+          <a href="/est" class="svp-corner svp-corner--tl" data-svp-corner="back">← Avalehele</a>
+
+          <div class="svp-corner svp-corner--tr svp-lang" data-svp-corner="lang">
+            <a href="/videograafia" class="svp-lang__link is-current" aria-current="page">ET</a>
+            <span class="svp-lang__sep">/</span>
+            <a href="#" class="svp-lang__link">EN</a>
+          </div>
+
+          <div class="svp-corner svp-corner--bl" data-svp-corner="copyright">© 2026 SÄHV OÜ</div>
+
+          <a href="#" class="svp-corner svp-corner--br" data-svp-corner="terms" data-svp-trigger="tingimused">Tingimused ja privaatsus</a>
+
+          <!-- Menu -->
+          <div class="svp-menu" data-svp-menu>
+
+            <div class="svp-menu-item" data-svp-item="protsess">
+              <a href="#" class="svp-menu-link" data-svp-trigger="protsess">SÄHV VIDEO PROTSESS</a>
+              <div class="svp-panel" data-svp-panel="protsess">
+                <div class="svp-panel__inner">
+                  <p class="svp-text">Loome visuaale, mis eristuvad. Meie käekirja defineerivad tehniline tipptase ja kunstiline julgus – esitleme muusikat, üritusi ja brände puhta, suure vaatajaväärtusega pildikeele kaudu.</p>
+                  <div class="svp-steps">
+                    <div class="svp-step">
+                      <p class="svp-step__title">1. Eeltöö</p>
+                      <p class="svp-step__text">Planeerimine, stsenaarium ja logistika.</p>
+                    </div>
+                    <div class="svp-step">
+                      <p class="svp-step__title">2. Filmimine</p>
+                      <p class="svp-step__text">Professionaalne kaameratöö ja valgustus.</p>
+                    </div>
+                    <div class="svp-step">
+                      <p class="svp-step__title">3. Montaaž</p>
+                      <p class="svp-step__text">Helikujundus ja värvimääramine.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="svp-menu-item" data-svp-item="hinnad">
+              <a href="#" class="svp-menu-link" data-svp-trigger="hinnad">HINNAD</a>
+              <div class="svp-panel" data-svp-panel="hinnad">
+                <div class="svp-panel__inner">
+                  <div class="svp-card">
+                    <div class="svp-price-row"><span class="svp-price-row__name">Sotsiaalmeedia video (kuni 60 s)</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Ürituse video</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Reklaam- / brändivideo</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Muusikavideo</span><span class="svp-price-row__price">kokkuleppel</span></div>
+                  </div>
+                  <p class="svp-note">Hinna sisse kuulub kuni kaks tasuta parandusringi.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="svp-menu-item" data-svp-item="kontakt">
+              <a href="#" class="svp-menu-link" data-svp-trigger="kontakt">KONTAKT</a>
+              <div class="svp-panel" data-svp-panel="kontakt">
+                <div class="svp-panel__inner">
+                  <p class="svp-text">E-mail: <a href="mailto:sahv@sahv.studio" class="svp-link">sahv@sahv.studio</a><br>Stuudio: <span class="svp-accent">Riia 9, Tartu, Eesti</span></p>
+                  <a href="/saada-paring" class="svp-cta">Saada päring!</a>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel opened by the "Tingimused ja privaatsus" corner link -->
+            <div class="svp-menu-item svp-menu-item--no-trigger" data-svp-item="tingimused">
+              <div class="svp-panel" data-svp-panel="tingimused">
+                <div class="svp-panel__inner">
+                  <p class="svp-panel__heading">TINGIMUSED JA PRIVAATSUS</p>
+                  <p class="svp-text svp-text--small"><strong>1. Broneerimine ja tasumine</strong><br>Aeg on broneeritud pärast ettemaksuarve 50% tasumist. Tellimuse tühistamisel ettemaksu ei tagastata. Lõpparve tasutakse enne valmisfailide üleandmist.</p>
+                  <p class="svp-text svp-text--small"><strong>2. Parandused</strong><br>Videote ja disainitööde hinna sisse kuulub kuni kaks tasuta parandusringi. Edasised muudatused ja lisasoovid teostatakse tunnitasu alusel.</p>
+                  <p class="svp-text svp-text--small"><strong>3. Portfoolio</strong><br>Teenusepakkujal on õigus kasutada valminud materjale oma portfoolios ja eneseturunduses. Täieliku konfidentsiaalsuse soovist (materjale ei avalikustata) tuleb teavitada kirjalikult enne projekti algust.</p>
+                  <p class="svp-text svp-text--small"><strong>4. Autoriõigused ja failide kasutamine</strong><br>Autoriõigused jäävad teenusepakkujale, klient omandab materjalide kasutusõiguse (litsentsi). Lõpptoodet on keelatud iseseisvalt töödelda, re-editeerida või lisada sotsiaalmeedia filtreid. Töötlemata toorfaile (RAW/Log) ei väljastata, kui pole kokku lepitud teisiti.</p>
+                  <p class="svp-text svp-text--small"><strong>5. Privaatsus ja andmekaitse</strong><br>Kogume isikuandmeid (nimi, e-post, projekti info) ainult päringutele vastamiseks ja teenuse osutamiseks. Andmeid ei müüda ega jagata kolmandatele osapooltele.</p>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+        <!-- /CENTER HUB -->
+
+        <!-- Video tiles are generated here by videography.js from data-svp-* on #sahv-video. -->
+
+      </div>
+    </div>
+
+    <!-- TEMPORARY layout comparison toggle (delete this block when you've chosen a layout) -->
+    <div class="svp-layout-toggle" data-svp-layout-toggle>
+      <a href="#" class="svp-layout-toggle__btn" data-svp-set-layout="grid">GRID</a>
+      <span class="svp-layout-toggle__sep">/</span>
+      <a href="#" class="svp-layout-toggle__btn" data-svp-set-layout="scatter">SCATTER</a>
+    </div>
+
+  </div>
+
+  <!-- Webflow: Page Settings → Custom Code → Before </body> tag -->
+  <script src="src/videography.js" defer></script>
+</body>
+</html>
