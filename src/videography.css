@@ -77,30 +77,27 @@ html.svp-lock body {
   left: 0;
   top: 0;
   z-index: 1;
-  perspective: 900px;
   cursor: pointer;
   outline: none;
-  will-change: transform;
   transition:
     transform var(--svp-tile-ms) var(--svp-tile-ease),
     width var(--svp-tile-ms) var(--svp-tile-ease),
     height var(--svp-tile-ms) var(--svp-tile-ease);
 }
 .svp-root.svp-no-anim .svp-tile { transition: none; }
-.svp-tile.is-hover,
 .svp-tile:focus-visible { z-index: 30; }
 .svp-tile.is-zoom-source { visibility: hidden; }
 
+/* Lightweight hover lift: CSS only, no mouse tracking. */
 .svp-tile__inner {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  transform-style: preserve-3d;
-  transition: transform 0.45s cubic-bezier(0.25, 0.8, 0.25, 1);
-  will-change: transform;
+  transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 @media (hover: hover) {
-  .svp-tile:hover .svp-tile__inner { transform: scale(1.06); }
+  .svp-tile:hover { z-index: 30; }
+  .svp-tile:hover .svp-tile__inner { transform: scale(1.05); }
 }
 
 .svp-tile__img,
@@ -185,15 +182,6 @@ html.svp-lock body {
 }
 .svp-zoom img { width: 100%; height: 100%; max-width: none; display: block; object-fit: cover; pointer-events: none; }
 
-/* Temporary layout toggle */
-.svp-layout-toggle {
-  position: absolute;
-  left: 50%;
-  bottom: max(16px, env(safe-area-inset-bottom));
-  z-index: 40;
-  transform: translateX(-50%);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .svp-tile,
   .svp-tile__inner,
@@ -220,8 +208,8 @@ html.svp-lock body {
     --svp-font-display: "Frick 0", Frick, Arial, sans-serif;
     --svp-font-body: "Atkinson Hyperlegible 102", "Atkinson Hyperlegible", Atkinsonhyperlegible, Arial, sans-serif;
     --svp-font-bold: Atkinsonhyperlegible, "Atkinson Hyperlegible", Arial, sans-serif;
-    --svp-hub-w: clamp(360px, 27vw, 460px);
-    --svp-hub-w-open: clamp(460px, 38vw, 620px);
+    --svp-hub-w: clamp(440px, 33vw, 540px);
+    --svp-hub-w-open: clamp(500px, 40vw, 660px);
     --svp-corner-inset: 12px;
 
     background: var(--svp-bg);
@@ -242,13 +230,13 @@ html.svp-lock body {
   .svp-tile.is-revealed .svp-tile__inner { animation: none; background: #000; }
   .svp-tile:focus-visible .svp-tile__inner { outline: 1px solid #fff; outline-offset: 3px; }
 
-  /* Hub — tight framing so the videos sit close to the menu and corner links */
+  /* Hub — generous inner padding keeps the corner links well clear of the menu stack */
   .svp-hub {
     display: flex;
     align-items: center;
     justify-content: center;
     width: var(--svp-hub-w);
-    padding: 44px 20px;
+    padding: 72px 52px;
     transition: width var(--svp-hub-ms) var(--svp-ease);
   }
   .svp-hub.is-expanded { width: var(--svp-hub-w-open); }
@@ -263,7 +251,7 @@ html.svp-lock body {
     white-space: nowrap;
     text-decoration: none;
     text-underline-offset: 2px;
-    transition: color 0.2s cubic-bezier(0.075, 0.82, 0.165, 1);
+    transition: none;
   }
   a.svp-corner:hover { color: #f7f7f7; }
   .svp-corner--tl, [data-svp-corner="back"] { top: var(--svp-corner-inset); left: var(--svp-corner-inset); }
@@ -283,7 +271,7 @@ html.svp-lock body {
     line-height: 20px;
     letter-spacing: 0;
   }
-  .svp-lang__link { color: gray; font-weight: 400; text-decoration: none; transition: color 0.2s; }
+  .svp-lang__link { color: gray; font-weight: 400; text-decoration: none; transition: none; }
   .svp-lang__link:hover { color: #fff; }
   .svp-lang__link.is-current { color: #f5f5f5; cursor: default; }
   .svp-lang__sep { color: gray; }
@@ -310,12 +298,13 @@ html.svp-lock body {
     text-decoration: none;
     transition: color 0.2s cubic-bezier(0.075, 0.82, 0.165, 1);
   }
+  /* Active item stays white but keeps the same hover feedback as the others. */
+  .svp-menu-link.is-active { color: #fff; }
   .svp-menu-link:active { color: var(--svp-press); }
   @media (hover: hover) {
-    .svp-menu-link:hover { color: var(--svp-hover); }
+    .svp-menu-link:hover,
+    .svp-menu-link.is-active:hover { color: var(--svp-hover); }
   }
-  .svp-menu-link.is-active,
-  .svp-menu-link.is-active:hover { color: #fff; }
 
   /* Panels */
   .svp-panel { width: 100%; }
@@ -434,25 +423,6 @@ html.svp-lock body {
   }
   .svp-social__icon:hover { opacity: 0.35; }
 
-  /* Layout toggle */
-  .svp-layout-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 14px;
-    border-radius: 999px;
-    background: rgba(17, 17, 17, 0.72);
-    -webkit-backdrop-filter: blur(8px);
-    backdrop-filter: blur(8px);
-    font-family: var(--svp-font-body);
-    font-size: 12px;
-    letter-spacing: 1px;
-  }
-  .svp-layout-toggle__btn { color: var(--svp-quiet); text-decoration: none; transition: color 0.2s; }
-  .svp-layout-toggle__btn:hover { color: #fff; }
-  .svp-layout-toggle__btn.is-active { color: var(--svp-text); font-family: var(--svp-font-bold); }
-  .svp-layout-toggle__sep { color: #444; }
-
   /* Mobile */
   @media (max-width: 767px) {
     .svp-root {
@@ -461,7 +431,7 @@ html.svp-lock body {
       --svp-corner-inset: 10px;
       --svp-radius: 6px;
     }
-    .svp-hub { padding: 40px 12px; }
+    .svp-hub { padding: 60px 20px; }
     .svp-panel__inner { max-height: 52vh; }
     @supports (height: 1svh) {
       .svp-panel__inner { max-height: 52svh; }

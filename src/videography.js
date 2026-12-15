@@ -1,9 +1,9 @@
 /*!
  * SÄHV Studio — Videograafia spatial canvas
  * Desktop: fixed 100vw × 100vh composition. Mobile: vertical-only native scroll.
- * Scatter (tight, overlapping) and grid (variable-aspect masonry) layouts packed
- * around #center-hub, instant outward push on menu open, mouse tilt, click-to-zoom,
- * mosaic reveal.
+ * "Outer-in" scatter: clips anchor into the corners and along the edges first, then
+ * fill inward with even spacing, light jitter and ≤10% overlap around #center-hub.
+ * Instant outward push on menu open, CSS hover lift, click-to-zoom, mosaic reveal.
  */
 (function () {
   'use strict';
@@ -12,10 +12,10 @@
   var DEFAULT_BASE = SCRIPT && SCRIPT.src
     ? SCRIPT.src.replace(/\/src\/[^\/?#]*([?#].*)?$/, '/assets/videos/')
     : 'assets/videos/';
-  var STORAGE_KEY = 'svp-layout';
   var REVEAL_MS = 500;
   var MOSAIC_COLS = [4, 6, 9, 13, 19, 28, 40, 58, 84];
   var MOBILE_MAX = 767;
+  var MAX_OVERLAP = 0.1;
   var ZONES = {
     top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0],
     'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1]
@@ -37,12 +37,6 @@
     var a = p.length === 2 ? parseFloat(p[0]) / parseFloat(p[1]) : parseFloat(p[0]);
     return a > 0 && isFinite(a) ? a : 0;
   }
-  function readLayout() {
-    try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
-  }
-  function saveLayout(v) {
-    try { localStorage.setItem(STORAGE_KEY, v); } catch (e) { /* private mode */ }
-  }
   function resolveSrc(src, base) {
     return /^(https?:)?\/\/|^\/|^data:/.test(src) ? src : base + src;
   }
@@ -56,7 +50,6 @@
     var hub = root.querySelector('[data-svp-hub]');
     if (!viewport || !world || !hub) return;
 
-    var finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
     var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     var ds = root.dataset;
@@ -65,23 +58,19 @@
     var pattern = ds.svpPattern || 'clip-{nn}.webp';
     var count = parseInt(ds.svpCount, 10) || 24;
     var aspects = (ds.svpAspects || '').split(',').map(parseAspect);
-    var layout = (root.querySelector('[data-svp-set-layout]') && readLayout()) || ds.svpDefaultLayout || 'scatter';
-    if (layout !== 'grid' && layout !== 'scatter') layout = 'scatter';
 
     document.documentElement.classList.add('svp-lock');
     root.classList.add('svp-no-anim');
 
-    var vw = 0, vh = 0, mobile = false, gap = 13, hubGap = 12, margin = 14;
+    var vw = 0, vh = 0, mobile = false, hubGap = 28, margin = 14;
     var hubBase = { w: 0, h: 0 };
     var hubNow = { w: 0, h: 0 };
     var openPanel = null;
     var zoom = null;
-    var mouse = { x: 0, y: 0, active: false };
-    var tiltDirty = true;
     var originY = 0;
     var sizer = null;
 
-    /* ---------- Tiles (DOM order = placement order) ---------- */
+    /* ---------- Tiles (Navigator / DOM order = placement order) ---------- */
 
     var rand = rng(20210);
     var tiles = [];
@@ -107,13 +96,13 @@
       inner.appendChild(canvas);
       var order = parseFloat(el.getAttribute('data-svp-order'));
       return {
-        el: el, inner: inner, img: img, canvas: canvas, src: src, idx: i,
+        el: el, img: img, canvas: canvas, src: src, idx: i,
         order: isFinite(order) ? order : i,
         zone: ZONES[(el.getAttribute('data-svp-zone') || '').trim().toLowerCase()] || null,
         aspect: aspect || 16 / 9, fixedAspect: !!aspect,
-        sizeF: 0.82 + rand() * 0.36, depth: 0.35 + rand() * 0.65,
-        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0,
-        hover: false, loaded: false, lastT: ''
+        sizeF: 0.92 + rand() * 0.16,
+        jx: rand(), jy: rand(), sx: rand() < 0.5 ? -1 : 1, sy: rand() < 0.5 ? -1 : 1,
+        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0, loaded: false, lastT: ''
       };
     }
 
@@ -152,147 +141,202 @@
       return r;
     }
 
-    /* ---------- Packing ---------- */
+    /* ---------- Outer-in scatter layout ---------- */
 
-    function hubBox(hb, g) { return { x0: -hb.w / 2 - g, x1: hb.w / 2 + g, y0: -hb.h / 2 - g, y1: hb.h / 2 + g }; }
-    function hitsHub(x, y, w, h, hb) {
-      return x + w / 2 > hb.x0 && x - w / 2 < hb.x1 && y + h / 2 > hb.y0 && y - h / 2 < hb.y1;
-    }
-    function zonePenalty(t, x, y) {
-      if (!t.zone) return 0;
-      var p = 0;
-      if (t.zone[0] && Math.sign(x) !== t.zone[0]) p += 1;
-      if (t.zone[1] && Math.sign(y) !== t.zone[1]) p += 1;
-      return p;
+    // Layout rectangle centred on the hub: the viewport on desktop, a tall canvas on mobile.
+    function layoutRect() {
+      var w = vw - 2 * margin;
+      if (!mobile) return { w: w, h: vh - 2 * margin };
+      var tw = vw * 0.42, th = tw * 9 / 16;
+      var need = ordered.length * tw * th / 0.5 + (hubBase.w + 2 * hubGap) * (hubBase.h + 2 * hubGap);
+      return { w: w, h: Math.max(vh - 2 * margin, need / w) };
     }
 
-    function okOverlap(x, y, w, h, p) {
-      var ix = Math.min(x + w / 2, p.hx + p.w / 2) - Math.max(x - w / 2, p.hx - p.w / 2);
-      var iy = Math.min(y + h / 2, p.hy + p.h / 2) - Math.max(y - h / 2, p.hy - p.h / 2);
-      if (ix <= 0.5 || iy <= 0.5) return true;
-      var thin = ix <= 0.21 * Math.min(w, p.w) || iy <= 0.21 * Math.min(h, p.h);
-      return thin && ix * iy <= 0.2 * Math.min(w * h, p.w * p.h);
+    // Even, corner-anchored slot positions (centroidal relaxation with fixed corners).
+    function makeSlots(R, w0, h0, n) {
+      var dx = R.w / 2 - w0 / 2, dy = R.h / 2 - h0 / 2;
+      var ex = (hubBase.w / 2 + hubGap) + w0 / 2, ey = (hubBase.h / 2 + hubGap) + h0 / 2;
+      // Sample a slightly larger area so boundary centroids land on the frame instead of half a cell inside it.
+      var ox = w0 * 0.42, oy = h0 * 0.42;
+      var step = Math.max(6, Math.sqrt(((R.w + 2 * ox) * (R.h + 2 * oy)) / 2600));
+      var S = [];
+      for (var x = -dx - ox; x <= dx + ox + 0.01; x += step) {
+        for (var y = -dy - oy; y <= dy + oy + 0.01; y += step) {
+          if (Math.abs(x) < ex && Math.abs(y) < ey) continue;
+          S.push(x, y);
+        }
+      }
+      var ns = S.length / 2;
+      var r = rng(4242);
+      var P = [[-dx, -dy, 1], [dx, -dy, 1], [dx, dy, 1], [-dx, dy, 1]];
+      while (P.length < n) { var k = Math.floor(r() * ns) * 2; P.push([S[k] + r(), S[k + 1] + r(), 0]); }
+      var m = P.length, sx = new Float64Array(m), sy = new Float64Array(m), sc = new Float64Array(m);
+      for (var it = 0; it < 36; it++) {
+        sx.fill(0); sy.fill(0); sc.fill(0);
+        for (var s = 0; s < ns; s++) {
+          var px = S[2 * s], py = S[2 * s + 1], best = 0, bd = Infinity;
+          for (var q = 0; q < m; q++) {
+            var ddx = (px - P[q][0]) / w0, ddy = (py - P[q][1]) / h0, d = ddx * ddx + ddy * ddy;
+            if (d < bd) { bd = d; best = q; }
+          }
+          sx[best] += px; sy[best] += py; sc[best]++;
+        }
+        for (q = 0; q < m; q++) {
+          if (P[q][2] || !sc[q]) continue;
+          P[q][0] = clamp(sx[q] / sc[q], -dx, dx);
+          P[q][1] = clamp(sy[q] / sc[q], -dy, dy);
+        }
+      }
+      // Slots near the frame hug that edge, so corners and outer edges are filled first.
+      return P.map(function (p) {
+        var e = { x: p[0], y: p[1], left: p[0] <= -dx + w0 * 0.3, right: p[0] >= dx - w0 * 0.3,
+          top: p[1] <= -dy + h0 * 0.3, bottom: p[1] >= dy - h0 * 0.3 };
+        e.outer = e.left || e.right || e.top || e.bottom;
+        return e;
+      });
     }
 
-    function sizeScatter(t, u) {
-      var area = u * u * (9 / 16) * t.sizeF;
-      t.w = Math.sqrt(area * t.aspect);
+    // Outer ring clockwise from the top-left corner, then the inner slots clockwise.
+    function orderSlots(slots, R) {
+      var a0 = Math.atan2(-R.h, -R.w);
+      function ang(s) { var a = Math.atan2(s.y, s.x) - a0; return a < 0 ? a + Math.PI * 2 : a; }
+      return slots.slice().sort(function (a, b) { return (b.outer - a.outer) || (ang(a) - ang(b)); });
+    }
+
+    function sizeTile(t, area) {
+      var a = area * t.sizeF;
+      t.w = Math.sqrt(a * t.aspect);
       t.h = t.w / t.aspect;
     }
 
-    function packScatter(u, lim) {
-      var r = rng(1337), hb = hubBox(hubBase, hubGap), placed = [];
-      var hubA = { hx: 0, hy: 0, w: hubBase.w + hubGap * 2, h: hubBase.h + hubGap * 2, isHub: true };
-      for (var n = 0; n < ordered.length; n++) {
-        var t = ordered[n];
-        sizeScatter(t, u);
-        var w = t.w, h = t.h, best = null, bestS = Infinity;
-        var anchors = [hubA].concat(placed);
-        for (var a = 0; a < anchors.length; a++) {
-          var A = anchors[a];
-          var ovx = A.isHub ? 0 : -(0.1 + r() * 0.1) * Math.min(w, A.w);
-          var ovy = A.isHub ? 0 : -(0.1 + r() * 0.1) * Math.min(h, A.h);
-          for (var s = -1; s <= 1; s++) {
-            var jy = (r() - 0.5) * h * 0.16, jx = (r() - 0.5) * w * 0.16;
-            var cy = A.hy + s * (A.h / 2 - h / 2) + jy, cx = A.hx + s * (A.w / 2 - w / 2) + jx;
-            var cands = [
-              [A.hx + A.w / 2 + w / 2 + ovx, cy], [A.hx - A.w / 2 - w / 2 - ovx, cy],
-              [cx, A.hy + A.h / 2 + h / 2 + ovy], [cx, A.hy - A.h / 2 - h / 2 - ovy]
-            ];
-            for (var c = 0; c < 4; c++) {
-              var x = cands[c][0], y = cands[c][1];
-              var ex = Math.abs(x) + w / 2, ey = Math.abs(y) + h / 2;
-              if (ex > lim.x || ey > lim.y || hitsHub(x, y, w, h, hb)) continue;
-              var sc = Math.max(ex / lim.sx, ey / lim.sy) + zonePenalty(t, x, y) + r() * 0.03;
-              if (sc >= bestS) continue;
-              var ok = true;
-              for (var k = 0; k < placed.length && ok; k++) ok = okOverlap(x, y, w, h, placed[k]);
-              if (ok) { best = [x, y]; bestS = sc; }
+    function overlapArea(a, b) {
+      var ix = Math.min(a.hx + a.w / 2, b.hx + b.w / 2) - Math.max(a.hx - a.w / 2, b.hx - b.w / 2);
+      var iy = Math.min(a.hy + a.h / 2, b.hy + b.h / 2) - Math.max(a.hy - a.h / 2, b.hy - b.h / 2);
+      return ix > 0 && iy > 0 ? { ix: ix, iy: iy } : null;
+    }
+
+    function relax(R, hw, hh, iterations) {
+      var n = ordered.length, i, j, it;
+      for (it = 0; it < iterations; it++) {
+        for (i = 0; i < n; i++) {
+          for (j = i + 1; j < n; j++) {
+            var a = ordered[i], b = ordered[j], o = overlapArea(a, b);
+            if (!o) continue;
+            var minA = Math.min(a.w * a.h, b.w * b.h);
+            if (o.ix * o.iy <= MAX_OVERLAP * minA * 0.8) continue;
+            if (o.ix < o.iy) {
+              var mx = (o.ix - MAX_OVERLAP * 0.8 * minA / o.iy) / 2 + 0.5, s1 = a.hx < b.hx ? -1 : 1;
+              a.hx += s1 * mx; b.hx -= s1 * mx;
+            } else {
+              var my = (o.iy - MAX_OVERLAP * 0.8 * minA / o.ix) / 2 + 0.5, s2 = a.hy < b.hy ? -1 : 1;
+              a.hy += s2 * my; b.hy -= s2 * my;
             }
           }
         }
-        if (!best) return false;
-        t.hx = best[0]; t.hy = best[1];
-        placed.push(t);
-      }
-      return true;
-    }
-
-    function packGrid(rowH, lim) {
-      var g = gap, py = rowH + g;
-      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
-      // Rows beside the hub (band), then rows stacked directly above / below it.
-      var nb = lim.x - hw < rowH * 0.6 ? 0 : Math.max(1, Math.round((hubBase.h + g) / py));
-      var bandTop = nb ? -((nb - 1) / 2) * py - rowH / 2 : 0, bandBottom = -bandTop;
-      var top0 = Math.min(-hh, bandTop - g) - rowH / 2, bottom0 = Math.max(hh, bandBottom + g) + rowH / 2;
-      var rows = {};
-      function row(k) {
-        if (!rows[k]) {
-          var inHub = k >= 0 && k < nb;
-          var y = inHub ? (k - (nb - 1) / 2) * py : k < 0 ? top0 + (k + 1) * py : bottom0 + (k - nb) * py;
-          rows[k] = { y: y, R: inHub ? hw - g : -g / 2, L: inHub ? -hw + g : g / 2, empty: !inHub };
-        }
-        return rows[k];
-      }
-      var K = Math.ceil((lim.y === Infinity ? 4000 : lim.y) / py) + 1;
-      for (var n = 0; n < ordered.length; n++) {
-        var t = ordered[n];
-        var span = t.aspect < 0.8 ? 2 : 1;
-        t.h = span * rowH + (span - 1) * g;
-        t.w = t.h * t.aspect;
-        var best = null, bestS = Infinity;
-        for (var k = -K; k <= nb - 1 + K - span + 1; k++) {
-          var rs = [];
-          for (var q = 0; q < span; q++) rs.push(row(k + q));
-          var y = (rs[0].y + rs[span - 1].y) / 2, ey = Math.abs(y) + t.h / 2;
-          if (ey > lim.y) continue;
-          var allEmpty = rs.every(function (o) { return o.empty; });
-          for (var side = 0; side < 3; side++) {
-            var x0, x1;
-            if (side === 0) { x0 = Math.max.apply(null, rs.map(function (o) { return o.R; })) + g; x1 = x0 + t.w; }
-            else if (side === 1) { x1 = Math.min.apply(null, rs.map(function (o) { return o.L; })) - g; x0 = x1 - t.w; }
-            else if (allEmpty && t.w + g / 2 > lim.x + 0.5) { x0 = -t.w / 2; x1 = t.w / 2; }
-            else continue;
-            var x = (x0 + x1) / 2, ex = Math.max(Math.abs(x0), Math.abs(x1));
-            if (ex > lim.x) continue;
-            var sc = (lim.lex ? ey / lim.sy + ex / lim.sx * 1e-3 : Math.max(ex / lim.sx, ey / lim.sy)) + zonePenalty(t, x, y) * 10 + Math.abs(k) * 1e-4;
-            if (sc < bestS) { bestS = sc; best = { x: x, y: y, x0: x0, x1: x1, rs: rs, side: side }; }
+        for (i = 0; i < n; i++) {
+          var t = ordered[i];
+          // Clear the hub along the shortest axis (keeps the inner boundary uneven / "spiky").
+          var px = hw + t.w / 2 - Math.abs(t.hx), py = hh + t.h / 2 - Math.abs(t.hy);
+          if (px > 0 && py > 0) {
+            if (px < py) t.hx += (t.hx < 0 ? -1 : 1) * px; else t.hy += (t.hy < 0 ? -1 : 1) * py;
           }
+          t.hx = clamp(t.hx, -R.w / 2 + t.w / 2, R.w / 2 - t.w / 2);
+          t.hy = clamp(t.hy, -R.h / 2 + t.h / 2, R.h / 2 - t.h / 2);
         }
-        if (!best) return false;
-        t.hx = best.x; t.hy = best.y;
-        best.rs.forEach(function (o) {
-          if (best.side !== 1) o.R = Math.max(o.R, best.x1);
-          if (best.side !== 0) o.L = Math.min(o.L, best.x0);
-          o.empty = false;
-        });
+      }
+    }
+
+    // Grow tiles into the free space around them (up to +40%) until neighbours sit roughly
+    // `minGap` apart, so the frame fills evenly without forcing extra overlap.
+    function gapBetween(x, y, w, h, o) {
+      return Math.max(Math.abs(x - o.hx) - (w + o.w) / 2, Math.abs(y - o.hy) - (h + o.h) / 2);
+    }
+    function grow(R, hw, hh, minGap) {
+      var n = ordered.length;
+      for (var pass = 0; pass < 14; pass++) {
+        var changed = false;
+        for (var i = 0; i < n; i++) {
+          var t = ordered[i];
+          if (t.w >= t.w0 * 1.8) continue;
+          var w = t.w * 1.04, h = t.h * 1.04, x = t.hx, y = t.hy, s = t.slot;
+          if (s.left) x = -R.w / 2 + (t.hx - t.w / 2 + R.w / 2) + w / 2;
+          else if (s.right) x = R.w / 2 - (R.w / 2 - t.hx - t.w / 2) - w / 2;
+          if (s.top) y = -R.h / 2 + (t.hy - t.h / 2 + R.h / 2) + h / 2;
+          else if (s.bottom) y = R.h / 2 - (R.h / 2 - t.hy - t.h / 2) - h / 2;
+          if (Math.abs(x) + w / 2 > R.w / 2 + 0.5 || Math.abs(y) + h / 2 > R.h / 2 + 0.5) continue;
+          if (Math.abs(x) < hw + w / 2 && Math.abs(y) < hh + h / 2) continue;
+          var ok = true;
+          for (var j = 0; j < n && ok; j++) {
+            if (j === i) continue;
+            var o = ordered[j], before = gapBetween(t.hx, t.hy, t.w, t.h, o), after = gapBetween(x, y, w, h, o);
+            if (before >= minGap) ok = after >= minGap;
+            else ok = after >= before;
+          }
+          if (ok) { t.w = w; t.h = h; t.hx = x; t.hy = y; changed = true; }
+        }
+        if (!changed) break;
+      }
+    }
+
+    function valid(hw, hh) {
+      var n = ordered.length;
+      for (var i = 0; i < n; i++) {
+        var t = ordered[i];
+        if (Math.abs(t.hx) < hw + t.w / 2 - 0.5 && Math.abs(t.hy) < hh + t.h / 2 - 0.5) return false;
+        for (var j = i + 1; j < n; j++) {
+          var o = overlapArea(t, ordered[j]);
+          if (o && o.ix * o.iy > MAX_OVERLAP * Math.min(t.w * t.h, ordered[j].w * ordered[j].h)) return false;
+        }
       }
       return true;
     }
 
-    function limits() {
-      if (mobile) return { x: vw / 2 - 8, y: Infinity, sx: vw / 2 - 8, sy: vw * 1.1, lex: layout === 'grid' };
-      return { x: vw / 2 - margin, y: vh / 2 - margin, sx: vw / 2 - margin, sy: vh / 2 - margin };
+    function packOuterIn(R, fill) {
+      var n = ordered.length;
+      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
+      var area = fill * (R.w * R.h - 4 * hw * hh) / n;
+      var w0 = Math.sqrt(area * 16 / 9), h0 = w0 * 9 / 16;
+      var slots = orderSlots(makeSlots(R, w0, h0, n), R);
+      var free = slots.slice(), assign = new Array(n);
+
+      // Zoned tiles pick first: the free slot pointing most towards their zone.
+      ordered.forEach(function (t, k) {
+        if (!t.zone) return;
+        var zl = Math.hypot(t.zone[0], t.zone[1]), best = -1, bs = -Infinity;
+        free.forEach(function (s, q) {
+          var sc = (s.x / R.w * t.zone[0] + s.y / R.h * t.zone[1]) / zl;
+          if (sc > bs) { bs = sc; best = q; }
+        });
+        assign[k] = free.splice(best, 1)[0];
+      });
+      ordered.forEach(function (t, k) { if (!assign[k]) assign[k] = free.shift(); });
+
+      ordered.forEach(function (t, k) {
+        var s = assign[k];
+        t.slot = s;
+        sizeTile(t, area);
+        t.w0 = t.w;
+        var jx = (15 + t.jx * 15) * t.sx, jy = (15 + t.jy * 15) * t.sy;
+        var x0 = -R.w / 2 + t.w / 2, x1 = R.w / 2 - t.w / 2, y0 = -R.h / 2 + t.h / 2, y1 = R.h / 2 - t.h / 2;
+        // Edge slots hug their edge (tiny inward jitter) and jitter along it; inner slots jitter freely.
+        t.hx = s.left ? x0 + t.jx * 6 : s.right ? x1 - t.jx * 6 : s.x + jx;
+        t.hy = s.top ? y0 + t.jy * 6 : s.bottom ? y1 - t.jy * 6 : s.y + jy;
+        t.hx = clamp(t.hx, x0, x1);
+        t.hy = clamp(t.hy, y0, y1);
+      });
+      relax(R, hw, hh, 120);
+      if (!valid(hw, hh)) return false;
+      grow(R, hw, hh, mobile ? 10 : 18);
+      return true;
     }
 
     function layoutAll() {
-      var lim = limits();
-      var pack = layout === 'grid' ? packGrid : packScatter;
-      if (mobile) {
-        var s = layout === 'grid' ? (lim.x - gap / 2 - 1) * 9 / 16 : vw * 0.46;
-        for (var tries = 0; tries < 10 && !pack(s, lim); tries++) s *= 0.9;
-      } else {
-        var lo = 20, hi = layout === 'grid' ? vh * 0.5 : vw * 0.45, good = lo;
-        for (var it = 0; it < 16; it++) {
-          var mid = (lo + hi) / 2;
-          if (pack(mid, lim)) { good = mid; lo = mid; } else hi = mid;
-        }
-        pack(good, lim);
+      var R = layoutRect();
+      var fill = mobile ? 0.9 : 0.95;
+      for (var tries = 0; tries < 14; tries++) {
+        if (packOuterIn(R, fill)) break;
+        fill *= 0.95;
       }
-      root.setAttribute('data-svp-layout', layout);
-      root.querySelectorAll('[data-svp-set-layout]').forEach(function (b) {
-        b.classList.toggle('is-active', b.getAttribute('data-svp-set-layout') === layout);
-      });
       applyTargets();
     }
 
@@ -308,10 +352,10 @@
       t.tx = dx * s; t.ty = dy * s;
     }
 
-    function separate(a, b, tol) {
+    function separate(a, b) {
       var dx = b.tx - a.tx, dy = b.ty - a.ty;
-      var ox = (a.w + b.w) / 2 - Math.abs(dx) - tol * Math.min(a.w, b.w);
-      var oy = (a.h + b.h) / 2 - Math.abs(dy) - tol * Math.min(a.h, b.h);
+      var ox = (a.w + b.w) / 2 - Math.abs(dx) - MAX_OVERLAP * Math.min(a.w, b.w);
+      var oy = (a.h + b.h) / 2 - Math.abs(dy) - MAX_OVERLAP * Math.min(a.h, b.h);
       if (ox <= 0 || oy <= 0) return;
       var da = Math.hypot(a.tx, a.ty) + 1, db = Math.hypot(b.tx, b.ty) + 1;
       var wa = da / (da + db), wb = 1 - wa;
@@ -330,10 +374,9 @@
       }
       if (!gx && !gy) return;
       var hw = hubNow.w / 2 + hubGap, hh = hubNow.h / 2 + hubGap;
-      var tol = layout === 'grid' ? -gap / Math.max(1, tiles[0].w) : 0.18;
       for (i = 0; i < n; i++) pushOut(tiles[i], hw, hh);
       for (var it = 0; it < 8; it++) {
-        for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) separate(tiles[i], tiles[j], tol);
+        for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) separate(tiles[i], tiles[j]);
         for (i = 0; i < n; i++) pushOut(tiles[i], hw, hh);
       }
     }
@@ -350,7 +393,6 @@
         t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
       }
       if (mobile) updateScrollExtent();
-      tiltDirty = true;
     }
 
     /* ---------- Mobile: vertical-only native scrolling ---------- */
@@ -382,32 +424,6 @@
       var top = originY - vh / 2;
       if (smooth && !reducedMotion && viewport.scrollTo) viewport.scrollTo({ top: top, behavior: 'smooth' });
       else viewport.scrollTop = top;
-    }
-
-    /* ---------- Tilt + parallax (desktop) ---------- */
-
-    function updateTilt() {
-      if (!finePointer || reducedMotion || mobile || !tiltDirty) return;
-      tiltDirty = false;
-      var nx = mouse.active ? (mouse.x - vw / 2) / (vw / 2) : 0;
-      var ny = mouse.active ? (mouse.y - vh / 2) / (vh / 2) : 0;
-      for (var i = 0; i < tiles.length; i++) {
-        var t = tiles[i], tr = '';
-        if (t.hover) tr = 'translate3d(0,0,0) rotateX(0deg) rotateY(0deg) scale(1.06)';
-        else if (mouse.active) {
-          var cx = vw / 2 + t.tx, cy = vh / 2 + t.ty;
-          var ry = clamp((mouse.x - cx) / (vw / 2), -1, 1) * 8;
-          var rx = -clamp((mouse.y - cy) / (vh / 2), -1, 1) * 8;
-          var sx = -nx * t.depth * 10, sy = -ny * t.depth * 10;
-          tr = 'translate3d(' + sx.toFixed(2) + 'px,' + sy.toFixed(2) + 'px,0) rotateX(' + rx.toFixed(2) + 'deg) rotateY(' + ry.toFixed(2) + 'deg)';
-        }
-        if (t.inner.__tr !== tr) { t.inner.__tr = tr; t.inner.style.transform = tr; }
-      }
-    }
-
-    function frame() {
-      updateTilt();
-      requestAnimationFrame(frame);
     }
 
     /* ---------- Loading + mosaic reveal ---------- */
@@ -533,6 +549,12 @@
       var t = tiles.find(function (x) { return x.el === tileEl; });
       if (t) openZoom(t);
     });
+    viewport.addEventListener('dragstart', function (e) { e.preventDefault(); });
+    tiles.forEach(function (t) {
+      t.el.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(t); }
+      });
+    });
 
     /* ---------- Hub menu: each trigger maps 1:1 to the panel in its own menu item ---------- */
 
@@ -583,39 +605,6 @@
     root.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(b)) b.setAttribute('aria-expanded', 'false'); });
     root.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
 
-    /* ---------- Layout toggle ---------- */
-
-    root.querySelectorAll('[data-svp-set-layout]').forEach(function (b) {
-      b.addEventListener('click', function (e) {
-        e.preventDefault();
-        var v = b.getAttribute('data-svp-set-layout');
-        if (v === layout) return;
-        layout = v;
-        saveLayout(v);
-        layoutAll();
-      });
-    });
-
-    /* ---------- Pointer (hover / tilt only; no drag panning) ---------- */
-
-    viewport.addEventListener('pointermove', function (e) {
-      if (e.pointerType !== 'mouse') return;
-      mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true; tiltDirty = true;
-    });
-    viewport.addEventListener('mouseleave', function () { mouse.active = false; tiltDirty = true; });
-    viewport.addEventListener('dragstart', function (e) { e.preventDefault(); });
-
-    tiles.forEach(function (t) {
-      t.el.addEventListener('pointerenter', function (e) {
-        if (e.pointerType !== 'mouse') return;
-        t.hover = true; t.el.classList.add('is-hover'); tiltDirty = true;
-      });
-      t.el.addEventListener('pointerleave', function () { t.hover = false; t.el.classList.remove('is-hover'); tiltDirty = true; });
-      t.el.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(t); }
-      });
-    });
-
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if (zoom) closeZoom(); else if (openPanel) setOpen(null);
@@ -628,8 +617,7 @@
       vh = viewport.clientHeight;
       mobile = vw <= MOBILE_MAX;
       margin = mobile ? 8 : 14;
-      gap = 13;
-      hubGap = mobile ? 10 : 12;
+      hubGap = mobile ? 18 : 28;
       setMode();
       hubBase = measureHub(null);
       hubNow = openPanel ? measureHub(openPanel) : hubBase;
@@ -660,7 +648,6 @@
         requestAnimationFrame(function () { root.classList.remove('svp-no-anim'); });
       });
       scheduleLoads();
-      requestAnimationFrame(frame);
     }
     if (document.fonts && document.fonts.ready) {
       var booted = false;

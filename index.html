@@ -26,11 +26,11 @@
   <!-- ============================================================
        WEBFLOW DOM REFERENCE
        JS hooks use data-svp-* attributes; classes are for styling.
-       Tiles are placed in DOM order (first = closest to the hub).
+       Tiles are placed in DOM order: corners and outer edges first (clockwise from top-left), then inward.
        Optional per tile: data-svp-zone="top|bottom|left|right|top-left|..."
        and data-svp-order="<number>".
        ============================================================ -->
-  <div id="sahv-video" class="svp-root" data-svp-root data-svp-default-layout="scatter">
+  <div id="sahv-video" class="svp-root" data-svp-root>
 
     <div class="svp-viewport" data-svp-viewport>
       <div class="svp-world" data-svp-world>
@@ -41,9 +41,9 @@
           <a href="/est" class="svp-corner svp-corner--tl" data-svp-corner="back">← Avalehele</a>
 
           <div class="svp-corner svp-corner--tr svp-lang" data-svp-corner="lang">
-            <a href="/videograafia" class="svp-lang__link is-current" aria-current="page">ET</a>
+            <a href="#" class="svp-lang__link">English</a>
             <span class="svp-lang__sep">/</span>
-            <a href="#" class="svp-lang__link">EN</a>
+            <a href="/videograafia" class="svp-lang__link is-current" aria-current="page">Eesti keel</a>
           </div>
 
           <div class="svp-corner svp-corner--bl" data-svp-corner="copyright">© 2026 SÄHV OÜ</div>
@@ -119,7 +119,7 @@
         </div>
         <!-- /CENTER HUB -->
 
-        <!-- VIDEO TILES: placement follows this order (first = closest to the hub). -->
+        <!-- VIDEO TILES: placement follows this order (outer ring clockwise from the top-left corner, then inward). -->
         <div class="svp-tile" data-svp-tile data-src="clip-01.webp" data-aspect="456:256"></div>
         <div class="svp-tile" data-svp-tile data-src="clip-02.webp" data-aspect="456:256"></div>
         <div class="svp-tile" data-svp-tile data-src="clip-03.webp" data-aspect="456:256"></div>
@@ -146,13 +146,6 @@
         <div class="svp-tile" data-svp-tile data-src="clip-24.webp" data-aspect="456:256"></div>
 
       </div>
-    </div>
-
-    <!-- TEMPORARY layout comparison toggle (delete this block when you've chosen a layout) -->
-    <div class="svp-layout-toggle" data-svp-layout-toggle>
-      <a href="#" class="svp-layout-toggle__btn" data-svp-set-layout="grid">GRID</a>
-      <span class="svp-layout-toggle__sep">/</span>
-      <a href="#" class="svp-layout-toggle__btn" data-svp-set-layout="scatter">SCATTER</a>
     </div>
 
   </div>
