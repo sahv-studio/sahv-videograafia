@@ -13,6 +13,9 @@
     @font-face { font-family: "Atkinson Hyperlegible 102"; src: url("https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/674f0f9ccb67e07ac784c9b9_Atkinson-Hyperlegible-Regular-102.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
     @font-face { font-family: Atkinsonhyperlegible; src: url("https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/6984af4d6c98639aa678013a_AtkinsonHyperlegible-Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
     html, body { margin: 0; background: #000; }
+    /* Mirror of the class styles set in the Webflow Designer (corner-link underlines). */
+    .svp-corner.svp-corner--tl, .svp-corner.svp-corner--br { text-decoration: underline; text-decoration-color: gray; }
+    .svp-corner.svp-corner--tl:hover, .svp-corner.svp-corner--br:hover { text-decoration-color: #fff; }
   </style>
 
   <!-- Webflow: Page Settings → Custom Code → Head -->
@@ -22,16 +25,12 @@
 
   <!-- ============================================================
        WEBFLOW DOM REFERENCE
-       Everything inside #sahv-video can be rebuilt with native Webflow
-       elements. JS hooks use data-svp-* attributes only; classes are
-       for styling and can be restyled freely in the Designer.
+       JS hooks use data-svp-* attributes; classes are for styling.
+       Tiles are placed in DOM order (first = closest to the hub).
+       Optional per tile: data-svp-zone="top|bottom|left|right|top-left|..."
+       and data-svp-order="<number>".
        ============================================================ -->
-  <div id="sahv-video" class="svp-root"
-       data-svp-root
-       data-svp-default-layout="scatter"
-       data-svp-count="24"
-       data-svp-pattern="clip-{nn}.webp"
-       data-svp-aspects="456:256,456:256,456:256,456:256,456:256,456:256,456:256,456:256,612:256,612:256,612:256,256:456,342:256,342:256,456:256,456:256,456:256,256:456,456:256,456:256,456:256,456:256,456:256,456:256">
+  <div id="sahv-video" class="svp-root" data-svp-root data-svp-default-layout="scatter">
 
     <div class="svp-viewport" data-svp-viewport>
       <div class="svp-world" data-svp-world>
@@ -39,7 +38,6 @@
         <!-- CENTER HUB -->
         <div id="center-hub" class="svp-hub" data-svp-hub>
 
-          <!-- Corner links (pinned inside the hub corners) -->
           <a href="/est" class="svp-corner svp-corner--tl" data-svp-corner="back">← Avalehele</a>
 
           <div class="svp-corner svp-corner--tr svp-lang" data-svp-corner="lang">
@@ -50,37 +48,44 @@
 
           <div class="svp-corner svp-corner--bl" data-svp-corner="copyright">© 2026 SÄHV OÜ</div>
 
-          <a href="#" class="svp-corner svp-corner--br" data-svp-corner="terms" data-svp-trigger="tingimused">Tingimused ja privaatsus</a>
+          <!-- Opens the site-wide terms modal (same embed as /est) via id="open-terms" -->
+          <a href="#" id="open-terms" class="svp-corner svp-corner--br" data-svp-corner="terms">Tingimused ja privaatsus</a>
 
-          <!-- Menu -->
           <div class="svp-menu" data-svp-menu>
 
             <div class="svp-menu-item" data-svp-item="protsess">
-              <a href="#" class="svp-menu-link" data-svp-trigger="protsess">SÄHV VIDEO PROTSESS</a>
+              <a href="#" class="svp-menu-link" data-svp-trigger="protsess">SÄHV VIDEO</a>
               <div class="svp-panel" data-svp-panel="protsess">
                 <div class="svp-panel__inner">
                   <p class="svp-text">Loome visuaale, mis eristuvad. Meie käekirja defineerivad tehniline tipptase ja kunstiline julgus – esitleme muusikat, üritusi ja brände puhta, suure vaatajaväärtusega pildikeele kaudu.</p>
                   <div class="svp-steps">
-                    <div class="svp-step">
-                      <p class="svp-step__title">1. Eeltöö</p>
-                      <p class="svp-step__text">Planeerimine, stsenaarium ja logistika.</p>
-                    </div>
-                    <div class="svp-step">
-                      <p class="svp-step__title">2. Filmimine</p>
-                      <p class="svp-step__text">Professionaalne kaameratöö ja valgustus.</p>
-                    </div>
-                    <div class="svp-step">
-                      <p class="svp-step__title">3. Montaaž</p>
-                      <p class="svp-step__text">Helikujundus ja värvimääramine.</p>
-                    </div>
+                    <div class="svp-step"><p class="svp-step__title">1. Eeltöö</p><p class="svp-step__text">Planeerimine, stsenaarium ja logistika.</p></div>
+                    <div class="svp-step"><p class="svp-step__title">2. Filmimine</p><p class="svp-step__text">Professionaalne kaameratöö ja valgustus.</p></div>
+                    <div class="svp-step"><p class="svp-step__title">3. Montaaž</p><p class="svp-step__text">Helikujundus ja värvimääramine.</p></div>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div class="svp-menu-item" data-svp-item="hinnad">
-              <a href="#" class="svp-menu-link" data-svp-trigger="hinnad">HINNAD</a>
-              <div class="svp-panel" data-svp-panel="hinnad">
+            <div class="svp-menu-item" data-svp-item="paketid">
+              <a href="#" class="svp-menu-link" data-svp-trigger="paketid">PAKETID</a>
+              <div class="svp-panel" data-svp-panel="paketid">
+                <div class="svp-panel__inner">
+                  <div class="svp-card">
+                    <div class="svp-price-row"><span class="svp-price-row__name">Sotsiaalmeedia video (kuni 60 s)</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Ürituse video</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Reklaam- / brändivideo</span><span class="svp-price-row__price">alates XXX €</span></div>
+                    <div class="svp-price-row"><span class="svp-price-row__name">Muusikavideo</span><span class="svp-price-row__price">kokkuleppel</span></div>
+                  </div>
+                  <p class="svp-note">Hinna sisse kuulub kuni kaks tasuta parandusringi.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Duplicated items are safe: each trigger opens the panel inside its own menu item. -->
+            <div class="svp-menu-item" data-svp-item="hinnakalkulaator">
+              <a href="#" class="svp-menu-link" data-svp-trigger="hinnakalkulaator">HINNAKALKULAATOR</a>
+              <div class="svp-panel" data-svp-panel="hinnakalkulaator">
                 <div class="svp-panel__inner">
                   <div class="svp-card">
                     <div class="svp-price-row"><span class="svp-price-row__name">Sotsiaalmeedia video (kuni 60 s)</span><span class="svp-price-row__price">alates XXX €</span></div>
@@ -97,22 +102,15 @@
               <a href="#" class="svp-menu-link" data-svp-trigger="kontakt">KONTAKT</a>
               <div class="svp-panel" data-svp-panel="kontakt">
                 <div class="svp-panel__inner">
-                  <p class="svp-text">E-mail: <a href="mailto:sahv@sahv.studio" class="svp-link">sahv@sahv.studio</a><br>Stuudio: <span class="svp-accent">Riia 9, Tartu, Eesti</span></p>
-                  <a href="/saada-paring" class="svp-cta">Saada päring!</a>
-                </div>
-              </div>
-            </div>
-
-            <!-- Panel opened by the "Tingimused ja privaatsus" corner link -->
-            <div class="svp-menu-item svp-menu-item--no-trigger" data-svp-item="tingimused">
-              <div class="svp-panel" data-svp-panel="tingimused">
-                <div class="svp-panel__inner">
-                  <p class="svp-panel__heading">TINGIMUSED JA PRIVAATSUS</p>
-                  <p class="svp-text svp-text--small"><strong>1. Broneerimine ja tasumine</strong><br>Aeg on broneeritud pärast ettemaksuarve 50% tasumist. Tellimuse tühistamisel ettemaksu ei tagastata. Lõpparve tasutakse enne valmisfailide üleandmist.</p>
-                  <p class="svp-text svp-text--small"><strong>2. Parandused</strong><br>Videote ja disainitööde hinna sisse kuulub kuni kaks tasuta parandusringi. Edasised muudatused ja lisasoovid teostatakse tunnitasu alusel.</p>
-                  <p class="svp-text svp-text--small"><strong>3. Portfoolio</strong><br>Teenusepakkujal on õigus kasutada valminud materjale oma portfoolios ja eneseturunduses. Täieliku konfidentsiaalsuse soovist (materjale ei avalikustata) tuleb teavitada kirjalikult enne projekti algust.</p>
-                  <p class="svp-text svp-text--small"><strong>4. Autoriõigused ja failide kasutamine</strong><br>Autoriõigused jäävad teenusepakkujale, klient omandab materjalide kasutusõiguse (litsentsi). Lõpptoodet on keelatud iseseisvalt töödelda, re-editeerida või lisada sotsiaalmeedia filtreid. Töötlemata toorfaile (RAW/Log) ei väljastata, kui pole kokku lepitud teisiti.</p>
-                  <p class="svp-text svp-text--small"><strong>5. Privaatsus ja andmekaitse</strong><br>Kogume isikuandmeid (nimi, e-post, projekti info) ainult päringutele vastamiseks ja teenuse osutamiseks. Andmeid ei müüda ega jagata kolmandatele osapooltele.</p>
+                  <div class="svp-contact">
+                    <a href="/saada-paring" class="svp-cta">Saada päring!</a>
+                    <p class="svp-contact__text">E-mail: <a href="mailto:sahv@sahv.studio" class="svp-link">sahv@sahv.studio</a><br>Stuudio: <span class="svp-accent">Riia 9, Tartu, Eesti</span></p>
+                    <div class="svp-social">
+                      <a href="https://www.youtube.com/@sahv.studio" class="svp-social__link" target="_blank" rel="noopener"><img src="https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/6767b4dd4cef0c65107efa95_icons8-youtube.svg" alt="YouTube" class="svp-social__icon"></a>
+                      <a href="https://www.tiktok.com/@sahv.studio" class="svp-social__link" target="_blank" rel="noopener"><img src="https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/6767b4dd3b2b094d4cf8a320_icontiktok-svgrepo-com.svg" alt="TikTok" class="svp-social__icon"></a>
+                      <a href="https://www.instagram.com/sahv.studio" class="svp-social__link" target="_blank" rel="noopener"><img src="https://cdn.prod.website-files.com/66d93d3810b9fd6f3b404dfb/6767b2f8aeb43282593e275c_icons8-instagram-24.svg" alt="Instagram" class="svp-social__icon"></a>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -121,7 +119,31 @@
         </div>
         <!-- /CENTER HUB -->
 
-        <!-- Video tiles are generated here by videography.js from data-svp-* on #sahv-video. -->
+        <!-- VIDEO TILES: placement follows this order (first = closest to the hub). -->
+        <div class="svp-tile" data-svp-tile data-src="clip-01.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-02.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-03.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-04.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-05.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-06.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-07.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-08.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-09.webp" data-aspect="612:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-10.webp" data-aspect="612:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-11.webp" data-aspect="612:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-12.webp" data-aspect="256:456"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-13.webp" data-aspect="342:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-14.webp" data-aspect="342:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-15.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-16.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-17.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-18.webp" data-aspect="256:456"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-19.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-20.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-21.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-22.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-23.webp" data-aspect="456:256"></div>
+        <div class="svp-tile" data-svp-tile data-src="clip-24.webp" data-aspect="456:256"></div>
 
       </div>
     </div>
@@ -134,6 +156,147 @@
     </div>
 
   </div>
+
+  <!-- Site-wide "Tingimused ja privaatsus" modal: verbatim copy of the Code Embed on /est and /videograafiaold -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
+
+<div id="terms-modal" class="modal">
+  <div id="modal-header" class="modal-header">
+    <span class="modal-title">TINGIMUSED JA PRIVAATSUS</span>
+    <button type="button" id="close-terms" class="close-btn">&times;</button>
+  </div>
+  <div class="modal-content">
+    <p><strong>1. Broneerimine ja tasumine</strong><br>Aeg on broneeritud pärast ettemaksuarve 50% tasumist. Tellimuse tühistamisel ettemaksu ei tagastata. Lõpparve tasutakse enne valmisfailide üleandmist.</p>
+    <p><strong>2. Parandused</strong><br>Videote ja disainitööde hinna sisse kuulub kuni kaks tasuta parandusringi. Edasised muudatused ja lisasoovid teostatakse tunnitasu alusel.</p>
+    <p><strong>3. Portfoolio</strong><br>Teenusepakkujal on õigus kasutada valminud materjale oma portfoolios ja eneseturunduses. Täieliku konfidentsiaalsuse soovist (materjale ei avalikustata) tuleb teavitada kirjalikult enne projekti algust.</p>
+    <p><strong>4. Autoriõigused ja failide kasutamine</strong><br>Autoriõigused jäävad teenusepakkujale, klient omandab materjalide kasutusõiguse (litsentsi). Lõpptoodet on keelatud iseseisvalt töödelda, re-editeerida või lisada sotsiaalmeedia filtreid. Töötlemata toorfaile (RAW/Log) ei väljastata, kui pole kokku lepitud teisiti.</p>
+    <p><strong>5. Privaatsus ja andmekaitse</strong><br>Kogume isikuandmeid (nimi, e-post, projekti info) ainult päringutele vastamiseks ja teenuse osutamiseks. Andmeid ei müüda ega jagata kolmandatele osapooltele.</p>
+  </div>
+</div>
+
+<style>
+  /* MODAL (POPUPI) DISAIN */
+  .modal {
+    display: none; position: fixed; 
+    z-index: 999999; /* Absoluutselt kõige peal */
+    
+    /* Vaikimisi (mobiilis) on aken turvaliselt keskel */
+    left: 50%; top: 50%; 
+    transform: translate(-50%, -50%);
+    
+    width: 90%; max-width: 450px; 
+    background: #111111; 
+    border: 1px solid #ffffff; 
+    border-radius: 16px;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    font-family: 'Atkinson Hyperlegible', sans-serif;
+    color: #ffffff; 
+  }
+  
+  /* Arvutiekraanil ankurdame akna paremale, aga jätame suurema vahe (120px) */
+  @media screen and (min-width: 768px) {
+    .modal {
+      left: auto; /* Eemaldame vasaku ankru */
+      right: 40px; /* Akna kaugus paremast äärest */
+      transform: translateY(-50%); /* Tsentreerime ainult vertikaalselt (üles-alla) */
+    }
+  }
+  
+  .modal-header {
+    position: relative; padding: 15px 20px; 
+    background: #222222; 
+    border-bottom: 1px solid #ffffff; 
+    border-radius: 16px 16px 0 0; cursor: grab; display: flex; flex-shrink: 0;
+    justify-content: flex-start; 
+    align-items: center; font-weight: 700; font-size: 14px;
+  }
+  .modal-header:active { cursor: grabbing; }
+  .modal-title { display: block; margin-top: 2px; padding-right: 30px; }
+  
+  .close-btn { 
+    position: absolute; right: 15px; top: 50%; transform: translateY(-50%);
+    background: none; border: none; font-size: 24px; cursor: pointer; 
+    color: #ffffff; 
+    display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; line-height: 1;
+  }
+  
+  /* SISU */
+  .modal-content { 
+    padding: 20px 20px 15px 20px; 
+    max-height: 75vh; overflow-y: auto; 
+    font-size: 14px; line-height: 1.5; 
+    color: #f0f0f0; 
+    scrollbar-width: thin;
+    scrollbar-color: #ffffff transparent;
+  }
+  .modal-content p { margin-bottom: 15px; }
+  .modal-content p:last-child { margin-bottom: 4px; }
+
+  /* Modali õhuke scrollbar */
+  .modal-content::-webkit-scrollbar { width: 4px; }
+  .modal-content::-webkit-scrollbar-track { background: transparent; }
+  .modal-content::-webkit-scrollbar-thumb { background-color: #ffffff; border-radius: 10px; }
+</style>
+
+<script>
+  // MODAL LOGIC & DRAGGING
+  const termsModal = document.getElementById('terms-modal');
+  const closeTermsBtn = document.getElementById('close-terms');
+  const modalHeader = document.getElementById('modal-header');
+  const openTermsBtn = document.getElementById('open-terms');
+
+  if (openTermsBtn) {
+    openTermsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      
+      // Resetime inline-stiilid, et CSS saaks akna õigesse alguspunkti panna
+      termsModal.style.left = "";
+      termsModal.style.top = "";
+      termsModal.style.right = "";
+      termsModal.style.transform = "";
+      
+      termsModal.style.display = 'block'; 
+    });
+  }
+
+  closeTermsBtn.addEventListener('click', () => {
+    termsModal.style.display = 'none';
+  });
+
+  let isDragging = false;
+  let offsetX, offsetY;
+
+  modalHeader.onmousedown = function(e) {
+    isDragging = true;
+    modalHeader.style.cursor = 'grabbing';
+    
+    // Loeme modali reaalse positsiooni
+    const rect = termsModal.getBoundingClientRect();
+    
+    // Vabastame parempoolse ankru ja muudame asukoha piksliteks
+    termsModal.style.right = "auto"; 
+    termsModal.style.left = rect.left + "px";
+    termsModal.style.top = rect.top + "px";
+    termsModal.style.transform = "none";
+    
+    offsetX = e.clientX - rect.left;
+    offsetY = e.clientY - rect.top;
+  };
+
+  document.onmousemove = function(e) {
+    if (isDragging) {
+      termsModal.style.left = (e.clientX - offsetX) + "px";
+      termsModal.style.top = (e.clientY - offsetY) + "px";
+    }
+  };
+
+  document.onmouseup = function() {
+    isDragging = false;
+    modalHeader.style.cursor = 'grab';
+  };
+</script>
 
   <!-- Webflow: Page Settings → Custom Code → Before </body> tag -->
   <script src="src/videography.js" defer></script>
