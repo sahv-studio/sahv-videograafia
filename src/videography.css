@@ -189,7 +189,27 @@ html.svp-lock body {
 
 /* ?layout=1 layout editor */
 .svp-editing .svp-tile { cursor: grab; }
-.svp-tile.is-dragging { transition: none !important; z-index: 70; cursor: grabbing; }
+.svp-tile.is-dragging { transition: none !important; z-index: 70 !important; cursor: grabbing; }
+.svp-editbadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 2;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  font-family: Arial, sans-serif;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.svp-editing .svp-tile:hover .svp-editbadge,
+.svp-editing .svp-tile.is-dragging .svp-editbadge { opacity: 1; }
 .svp-editbar {
   position: absolute;
   left: 50%;

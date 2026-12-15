@@ -185,7 +185,7 @@
         aspect: aspect || 16 / 9, fixedAspect: !!aspect,
         sizeF: 0.92 + rand() * 0.16,
         jx: rand(), jy: rand(), sx: rand() < 0.5 ? -1 : 1, sy: rand() < 0.5 ? -1 : 1,
-        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0, loaded: false, lastT: ''
+        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0, scale: 1, z: 0, wAuto: 0, loaded: false, lastT: ''
       };
     }
 
@@ -287,8 +287,9 @@
 
     function sizeTile(t, area) {
       var a = area * t.sizeF;
-      t.w = Math.sqrt(a * t.aspect);
+      t.w = Math.sqrt(a * t.aspect) * t.scale;
       t.h = t.w / t.aspect;
+      t.wAuto = t.w / t.scale;
     }
 
     function overlapArea(a, b) {
@@ -415,7 +416,13 @@
       if (!str) return null;
       var out = String(str).split(/[;|]/).map(function (p) {
         var q = p.split(','), x = parseFloat(q[0]), y = parseFloat(q[1]);
-        return isFinite(x) && isFinite(y) ? { x: x, y: y } : null;
+        if (!isFinite(x) || !isFinite(y)) return null;
+        var scale = parseFloat(q[2]), z = parseInt(q[3], 10);
+        return {
+          x: x, y: y,
+          scale: isFinite(scale) ? clamp(scale, 20, 400) / 100 : 1,
+          z: isFinite(z) ? clamp(z, -30, 30) : 0
+        };
       });
       return out.every(Boolean) ? out : null;
     }
@@ -425,10 +432,12 @@
       var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
       var area = 0.85 * (R.w * R.h - 4 * hw * hh) / n;
       ordered.forEach(function (t, k) {
+        var p = positions[t.idx];
+        t.scale = p.scale;
+        t.z = p.z;
         sizeTile(t, area);
         t.w0 = t.w;
         t.slot = {};
-        var p = positions[t.idx];
         t.hx = clamp((p.x / 100 - 0.5) * R.w, -R.w / 2 + t.w / 2, R.w / 2 - t.w / 2);
         t.hy = clamp((p.y / 100 - 0.5) * R.h, -R.h / 2 + t.h / 2, R.h / 2 - t.h / 2);
       });
@@ -472,6 +481,19 @@
         }
       }
       applyTargets();
+      applyZAll();
+    }
+
+    /* ---------- Resting z-index layering + hover boost ---------- */
+
+    function restZ(t) { return String(1 + (t.z || 0)); }
+    function boostZ() {
+      var m = 0;
+      for (var i = 0; i < tiles.length; i++) if (tiles[i].z > m) m = tiles[i].z;
+      return String(m + 12);
+    }
+    function applyZAll() {
+      for (var i = 0; i < tiles.length; i++) tiles[i].el.style.zIndex = restZ(tiles[i]);
     }
 
     /* ---------- Outward push (computed instantly from the predicted hub size) ---------- */
@@ -681,6 +703,10 @@
     }
 
     if (hasCanvas) {
+      tiles.forEach(function (t) {
+        t.el.addEventListener('mouseenter', function () { t.el.style.zIndex = boostZ(); });
+        t.el.addEventListener('mouseleave', function () { if (dragging !== t) t.el.style.zIndex = restZ(t); });
+      });
       backdrop.addEventListener('click', closeZoom);
       world.addEventListener('click', function (e) {
         if (editMode) return;
@@ -714,6 +740,14 @@
     }
 
     var dragging = null;
+    function writeTile(t) {
+      t.el.style.width = t.w.toFixed(1) + 'px';
+      t.el.style.height = t.h.toFixed(1) + 'px';
+      t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
+    }
+    function updateBadge(t) {
+      if (t.badge) t.badge.textContent = Math.round(t.scale * 100) + '% · z:' + t.z;
+    }
     function setupEditor() {
       if (!editMode || !hasCanvas) return;
       root.classList.add('svp-editing');
@@ -721,7 +755,7 @@
       bar.className = 'svp-editbar';
       var hint = document.createElement('span');
       hint.className = 'svp-editbar__hint';
-      hint.textContent = 'Edit mode — drag clips, then copy positions into data-svp-positions';
+      hint.textContent = 'Drag = move · wheel = resize · shift+wheel or [ ] = layer · then copy positions';
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'svp-editbar__btn';
@@ -732,13 +766,56 @@
       btn.addEventListener('click', function () {
         if (!lastR) return;
         var out = tiles.map(function (t) {
-          return ((t.hx + lastR.w / 2) / lastR.w * 100).toFixed(1) + ',' + ((t.hy + lastR.h / 2) / lastR.h * 100).toFixed(1);
+          return ((t.hx + lastR.w / 2) / lastR.w * 100).toFixed(1) + ',' + ((t.hy + lastR.h / 2) / lastR.h * 100).toFixed(1) + ',' + Math.round(t.scale * 100) + ',' + t.z;
         }).join(';');
         copyText(out, function (ok) {
           btn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
           if (!ok) window.prompt('data-svp-positions:', out);
           setTimeout(function () { btn.textContent = 'Copy positions'; }, 1600);
         });
+      });
+
+      // Hover readout badges: scale percentage + z-index.
+      tiles.forEach(function (t) {
+        var badge = document.createElement('div');
+        badge.className = 'svp-editbadge';
+        t.badge = badge;
+        t.el.appendChild(badge);
+        updateBadge(t);
+      });
+
+      // Wheel over a clip resizes proportionally (aspect locked);
+      // shift+wheel (or [ / ] while hovering) moves it in z-order.
+      function rescale(t, factor) {
+        t.scale = clamp(t.scale * factor, 0.2, 4);
+        t.w = t.wAuto * t.scale;
+        t.h = t.w / t.aspect;
+        writeTile(t);
+        updateBadge(t);
+      }
+      function rezone(t, dz) {
+        t.z = clamp(t.z + dz, -30, 30);
+        t.el.style.zIndex = restZ(t);
+        updateBadge(t);
+      }
+      var hovered = null;
+      tiles.forEach(function (t) {
+        t.el.addEventListener('mouseenter', function () { hovered = t; });
+        t.el.addEventListener('mouseleave', function () { if (hovered === t) hovered = null; });
+      });
+      viewport.addEventListener('wheel', function (e) {
+        var el = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!el) return;
+        var t = tiles.find(function (x) { return x.el === el; });
+        if (!t) return;
+        e.preventDefault();
+        var dir = e.deltaY < 0 ? 1 : -1;
+        if (e.shiftKey) rezone(t, dir); else rescale(t, dir > 0 ? 1.06 : 1 / 1.06);
+      }, { passive: false });
+      document.addEventListener('keydown', function (e) {
+        if (!hovered) return;
+        if (e.key === '[') { e.preventDefault(); rezone(hovered, -1); }
+        else if (e.key === ']') { e.preventDefault(); rezone(hovered, 1); }
       });
 
       var wc = null;
