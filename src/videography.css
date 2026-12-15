@@ -8,7 +8,7 @@
                          so they can be styled natively in the Designer.
 
    Mobile switches to a single full-width column of clips above and below the hub
-   with vertical-only scrolling. Add ?edit=1 to the URL for the drag layout
+   with vertical-only scrolling. Add ?layout=1 to the URL for the drag layout
    editor (positions are saved in the data-svp-positions attribute on the root). */
 
 /* =====================================================================
@@ -187,7 +187,7 @@ html.svp-lock body {
 }
 .svp-zoom img { width: 100%; height: 100%; max-width: none; display: block; object-fit: cover; pointer-events: none; }
 
-/* ?edit=1 layout editor */
+/* ?layout=1 layout editor */
 .svp-editing .svp-tile { cursor: grab; }
 .svp-tile.is-dragging { transition: none !important; z-index: 70; cursor: grabbing; }
 .svp-editbar {

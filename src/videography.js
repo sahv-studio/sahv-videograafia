@@ -9,7 +9,7 @@
  *  - Standalone menu: any [data-svp-hub] (e.g. #center-hub pasted on another
  *    page) wires the accordion with no videos required.
  *
- * Extras: ?edit=1 drag mode with a "Copy positions" toolbar, manual placement via
+ * Extras: ?layout=1 drag mode with a "Copy positions" toolbar, manual placement via
  * data-svp-positions="x,y;x,y;…" (percentages, DOM order), instant outward push on
  * menu open, click-to-zoom, 500 ms mosaic reveal.
  */
@@ -132,7 +132,7 @@
     var hasCanvas = !!(viewport && world);
 
     var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    var editMode = /[?&]edit=1/i.test(location.search);
+    var editMode = /[?&]layout=1/i.test(location.search);
 
     var ds = root.dataset;
     var base = ds.svpSrc || DEFAULT_BASE;
@@ -698,7 +698,7 @@
       });
     }
 
-    /* ---------- ?edit=1 drag mode + Copy Positions toolbar ---------- */
+    /* ---------- ?layout=1 drag mode + Copy Positions toolbar ---------- */
 
     function copyText(s, cb) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
