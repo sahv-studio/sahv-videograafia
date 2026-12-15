@@ -2,9 +2,14 @@
    Everything is scoped to .svp-root so nothing leaks into the rest of the site.
 
    PART 1 (unlayered)  = mechanics the JS depends on (positioning, collapse, zoom).
-   PART 2 (@layer)     = visual theme. Cascade-layered rules always lose to normal
-                         stylesheet rules, so any class style you set in the Webflow
-                         Designer (e.g. on .svp-menu-link) overrides the theme below. */
+   PART 2 (@layer)     = layout + decoration only. All typography, link colors and
+                         link hover transitions live on the Webflow classes
+                         (svp-menu-link, svp-corner, svp-lang__link, svp-text, …)
+                         so they can be styled natively in the Designer.
+
+   Mobile switches to a single full-width column of clips above and below the hub
+   with vertical-only scrolling. Add ?edit=1 to the URL for the drag layout
+   editor (positions are saved in the data-svp-positions attribute on the root). */
 
 /* =====================================================================
    PART 1 — MECHANICS
@@ -28,12 +33,6 @@
 
 /* Neutralise Webflow's default p margins; spacing comes from container gaps. */
 :where(.svp-root) p { margin: 0; }
-
-/* Webflow's base `a { background-color: transparent }` would beat the layered theme,
-   so the pill background lives here at element-level specificity (0,0,1): it still
-   loses to any class style set in the Designer. */
-:where(.svp-root) a:where(.svp-cta) { background-color: #1b1b1b; }
-:where(.svp-root) a:where(.svp-cta):hover { background-color: #0a0a0a; }
 
 html.svp-lock,
 html.svp-lock body {
@@ -70,6 +69,8 @@ html.svp-lock body {
   width: 0;
   height: 0;
 }
+/* Smooth vertical shift on mobile while the hub grows/shrinks. */
+.svp-root.is-scroll .svp-world { transition: top var(--svp-tile-ms) var(--svp-tile-ease); }
 
 /* Tiles */
 .svp-tile {
@@ -147,6 +148,9 @@ html.svp-lock body {
 }
 .svp-panel.is-open { grid-template-rows: 1fr; }
 
+/* overflow stays hidden while a panel animates open — the JS adds
+   .svp-can-scroll afterwards only if the content overflows, so no
+   temporary scrollbar flashes during the opening transition. */
 .svp-panel__inner {
   min-height: 0;
   overflow: hidden;
@@ -157,7 +161,8 @@ html.svp-lock body {
   touch-action: pan-y;
   overscroll-behavior: contain;
 }
-.svp-panel.is-open .svp-panel__inner { overflow-y: auto; opacity: 1; transition-delay: 0.08s; }
+.svp-panel.is-open .svp-panel__inner { opacity: 1; transition-delay: 0.08s; }
+.svp-panel__inner.svp-can-scroll { overflow-y: auto; }
 
 /* Click-to-zoom */
 .svp-zoom-backdrop {
@@ -182,6 +187,38 @@ html.svp-lock body {
 }
 .svp-zoom img { width: 100%; height: 100%; max-width: none; display: block; object-fit: cover; pointer-events: none; }
 
+/* ?edit=1 layout editor */
+.svp-editing .svp-tile { cursor: grab; }
+.svp-tile.is-dragging { transition: none !important; z-index: 70; cursor: grabbing; }
+.svp-editbar {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 16px;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.92);
+  border: 1px solid #333;
+  font-family: Arial, sans-serif;
+  font-size: 12px;
+  color: #aaa;
+  white-space: nowrap;
+}
+.svp-editbar__btn {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #f5f5f5;
+  color: #111;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.svp-editbar__btn:hover { background: #ccc; }
+
 @media (prefers-reduced-motion: reduce) {
   .svp-tile,
   .svp-tile__inner,
@@ -191,36 +228,25 @@ html.svp-lock body {
 }
 
 /* =====================================================================
-   PART 2 — THEME (overridable from the Webflow Designer)
+   PART 2 — LAYOUT + DECORATION (overridable from the Webflow Designer)
    ===================================================================== */
 
 @layer svp-theme {
 
   .svp-root {
     --svp-bg: #000;
-    --svp-text: #f5f5f5;
-    --svp-body: #bebebe;
-    --svp-muted: #919191;
-    --svp-quiet: gray;
-    --svp-hover: #585858;
-    --svp-press: #353535;
     --svp-radius: 8px;
-    --svp-font-display: "Frick 0", Frick, Arial, sans-serif;
-    --svp-font-body: "Atkinson Hyperlegible 102", "Atkinson Hyperlegible", Atkinsonhyperlegible, Arial, sans-serif;
-    --svp-font-bold: Atkinsonhyperlegible, "Atkinson Hyperlegible", Arial, sans-serif;
     --svp-hub-w: clamp(440px, 33vw, 540px);
     --svp-hub-w-open: clamp(500px, 40vw, 660px);
     --svp-corner-inset: 12px;
 
     background: var(--svp-bg);
-    color: var(--svp-text);
-    font-family: var(--svp-font-body);
     -webkit-font-smoothing: antialiased;
   }
   html.svp-lock,
   html.svp-lock body { background: #000; }
 
-  /* Tiles */
+  /* Tiles — loading skeleton + focus outline */
   .svp-tile__inner {
     border-radius: var(--svp-radius);
     background: linear-gradient(-45deg, #191919, #111, #0d0d0d, #191919);
@@ -230,7 +256,7 @@ html.svp-lock body {
   .svp-tile.is-revealed .svp-tile__inner { animation: none; background: #000; }
   .svp-tile:focus-visible .svp-tile__inner { outline: 1px solid #fff; outline-offset: 3px; }
 
-  /* Hub — generous inner padding keeps the corner links well clear of the menu stack */
+  /* Hub — generous inner padding keeps the corner links clear of the menu stack */
   .svp-hub {
     display: flex;
     align-items: center;
@@ -241,42 +267,26 @@ html.svp-lock body {
   }
   .svp-hub.is-expanded { width: var(--svp-hub-w-open); }
 
+  /* Corner link placement (typography/colors/hover are native Webflow styles) */
   .svp-corner {
     margin: 0;
-    color: var(--svp-quiet);
-    font-family: var(--svp-font-body);
-    font-size: 13px;
-    line-height: 1.3;
-    letter-spacing: 0.5px;
     white-space: nowrap;
-    text-decoration: none;
     text-underline-offset: 2px;
-    transition: none;
   }
-  a.svp-corner:hover { color: #f7f7f7; }
   .svp-corner--tl, [data-svp-corner="back"] { top: var(--svp-corner-inset); left: var(--svp-corner-inset); }
   .svp-corner--tr, [data-svp-corner="lang"] { top: var(--svp-corner-inset); right: var(--svp-corner-inset); }
   .svp-corner--bl, [data-svp-corner="copyright"] { bottom: var(--svp-corner-inset); left: var(--svp-corner-inset); }
   .svp-corner--br, [data-svp-corner="terms"] { bottom: var(--svp-corner-inset); right: var(--svp-corner-inset); }
   .svp-root a:focus-visible { outline: 1px solid #fff; outline-offset: 4px; border-radius: 2px; }
 
-  /* Language switch — matches /est (.paragraph-2 / .link-3 / .text-span-copy) */
+  /* Language switch layout (link colors/hover are native Webflow styles) */
   .svp-lang {
     display: flex;
     align-items: baseline;
     gap: 0.3em;
-    color: #fff;
-    font-family: "Atkinson Hyperlegible 102", Arial, sans-serif;
-    font-size: 14px;
-    line-height: 20px;
-    letter-spacing: 0;
   }
-  .svp-lang__link { color: gray; font-weight: 400; text-decoration: none; transition: none; }
-  .svp-lang__link:hover { color: #fff; }
-  .svp-lang__link.is-current { color: #f5f5f5; cursor: default; }
-  .svp-lang__sep { color: gray; }
 
-  /* Menu */
+  /* Menu layout (link typography/colors/hover are native Webflow styles) */
   .svp-menu {
     display: flex;
     flex-direction: column;
@@ -288,25 +298,7 @@ html.svp-lock body {
   .svp-menu-item { display: flex; flex-direction: column; align-items: center; width: 100%; }
   .svp-menu-item--no-trigger { margin-top: -12px; }
 
-  .svp-menu-link {
-    display: inline-block;
-    color: #fff;
-    font-family: var(--svp-font-display);
-    font-size: 24px;
-    line-height: 1.15;
-    letter-spacing: 1px;
-    text-decoration: none;
-    transition: color 0.2s cubic-bezier(0.075, 0.82, 0.165, 1);
-  }
-  /* Active item stays white but keeps the same hover feedback as the others. */
-  .svp-menu-link.is-active { color: #fff; }
-  .svp-menu-link:active { color: var(--svp-press); }
-  @media (hover: hover) {
-    .svp-menu-link:hover,
-    .svp-menu-link.is-active:hover { color: var(--svp-hover); }
-  }
-
-  /* Panels */
+  /* Panel container layout (text styling is native Webflow) */
   .svp-panel { width: 100%; }
   .svp-panel__inner {
     display: flex;
@@ -326,29 +318,8 @@ html.svp-lock body {
   .svp-panel__inner::-webkit-scrollbar { width: 4px; }
   .svp-panel__inner::-webkit-scrollbar-thumb { background: #646464; border-radius: 10px; }
 
-  .svp-panel__heading {
-    color: var(--svp-text);
-    font-family: var(--svp-font-bold);
-    font-size: 14px;
-    letter-spacing: 1px;
-  }
-  .svp-text {
-    color: var(--svp-body);
-    font-size: 16px;
-    line-height: 1.5;
-    letter-spacing: 1px;
-  }
-  .svp-text--small { font-size: 14px; letter-spacing: 0.5px; color: #f0f0f0; }
-  .svp-text strong { color: var(--svp-text); font-family: var(--svp-font-bold); font-weight: 700; }
-  .svp-accent { color: inherit; }
-
-  .svp-link { color: inherit; text-decoration: none; transition: color 0.2s; }
-  .svp-link:hover { color: #fff; }
-
   .svp-steps { display: grid; gap: 12px; }
   .svp-step { display: flex; flex-direction: column; gap: 4px; }
-  .svp-step__title { color: var(--svp-text); font-family: var(--svp-font-bold); font-size: 16px; letter-spacing: 1px; }
-  .svp-step__text { color: var(--svp-muted); font-size: 14px; letter-spacing: 0.5px; }
 
   .svp-card {
     padding: 6px 15px;
@@ -363,14 +334,11 @@ html.svp-lock body {
     gap: 15px;
     padding: 10px 0;
     border-bottom: 1px solid #333;
-    font-size: 15px;
-    color: var(--svp-text);
   }
   .svp-price-row:last-child { border-bottom: 0; }
-  .svp-price-row__price { font-family: var(--svp-font-bold); white-space: nowrap; }
-  .svp-note { color: #aaa; font-size: 14px; }
+  .svp-price-row__price { white-space: nowrap; }
 
-  /* KONTAKT — matches /est: centered block, left-aligned text, pill button, icons */
+  /* KONTAKT layout — centered block, left-aligned content (text styling native) */
   .svp-contact {
     display: flex;
     flex-direction: column;
@@ -380,32 +348,6 @@ html.svp-lock body {
     margin: 0 auto;
     text-align: left;
   }
-  .svp-contact__text {
-    color: #bebebe;
-    font-size: 16px;
-    line-height: 30px;
-    letter-spacing: 1px;
-  }
-  .svp-cta {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    width: 165px;
-    margin: 4px 0 12px;
-    padding: 6px 0;
-    color: #bfbfbf;
-    background-color: #1b1b1b;
-    border: 1px solid #ffffffbf;
-    border-radius: 20px;
-    font-family: var(--svp-font-bold);
-    font-size: 19px;
-    font-weight: 700;
-    line-height: 25px;
-    letter-spacing: 0;
-    text-decoration: none;
-    transition: all 0.2s cubic-bezier(0.075, 0.82, 0.165, 1);
-  }
-  .svp-cta:hover { color: gray; background-color: #0a0a0a; border-color: #ffffff80; }
   .svp-social {
     display: flex;
     align-items: center;
@@ -414,14 +356,6 @@ html.svp-lock body {
     margin-left: -3px;
   }
   .svp-social__link { display: inline-flex; line-height: 0; }
-  .svp-social__icon {
-    width: auto;
-    height: 26px;
-    opacity: 0.75;
-    cursor: pointer;
-    transition: opacity 0.2s cubic-bezier(0.215, 0.61, 0.355, 1);
-  }
-  .svp-social__icon:hover { opacity: 0.35; }
 
   /* Mobile */
   @media (max-width: 767px) {
@@ -436,14 +370,6 @@ html.svp-lock body {
     @supports (height: 1svh) {
       .svp-panel__inner { max-height: 52svh; }
     }
-    .svp-corner { font-size: 13px; }
-    .svp-lang { font-size: 16px; }
-    .svp-menu-link { font-size: clamp(20px, 6.4vw, 26px); }
-    .svp-text { font-size: 15px; }
-  }
-  @media (max-width: 479px) {
-    .svp-lang { font-size: 15px; }
-    .svp-contact__text { line-height: 34px; }
   }
 }
 

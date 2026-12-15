@@ -1,9 +1,17 @@
 /*!
- * SÄHV Studio — Videograafia spatial canvas
- * Desktop: fixed 100vw × 100vh composition. Mobile: vertical-only native scroll.
- * "Outer-in" scatter: clips anchor into the corners and along the edges first, then
- * fill inward with even spacing, light jitter and ≤10% overlap around #center-hub.
- * Instant outward push on menu open, CSS hover lift, click-to-zoom, mosaic reveal.
+ * SÄHV Studio — Videograafia spatial canvas + reusable accordion menu
+ *
+ * Two modes:
+ *  - Full canvas: [data-svp-root] with viewport/world/hub + tiles. Desktop gets a
+ *    fixed 100vw × 100vh "outer-in" scatter (corners/edges first, even fill, ≤10%
+ *    overlap). Mobile gets a single full-width column above and below the hub
+ *    with vertical-only native scrolling.
+ *  - Standalone menu: any [data-svp-hub] (e.g. #center-hub pasted on another
+ *    page) wires the accordion with no videos required.
+ *
+ * Extras: ?edit=1 drag mode with a "Copy positions" toolbar, manual placement via
+ * data-svp-positions="x,y;x,y;…" (percentages, DOM order), instant outward push on
+ * menu open, click-to-zoom, 500 ms mosaic reveal.
  */
 (function () {
   'use strict';
@@ -20,6 +28,9 @@
     top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0],
     'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1]
   };
+  var ITEM = '[data-svp-item], .svp-menu-item';
+  var PANEL = '[data-svp-panel], .svp-panel';
+  var TRIGGER = '[data-svp-trigger], .svp-menu-link';
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function pad2(n) { return n < 10 ? '0' + n : '' + n; }
@@ -41,6 +52,75 @@
     return /^(https?:)?\/\/|^\/|^data:/.test(src) ? src : base + src;
   }
 
+  /* ---------- Accordion menu (shared by canvas + standalone pages) ---------- */
+
+  function panelFor(scope, trigger) {
+    var item = trigger.closest && trigger.closest(ITEM);
+    if (item && scope.contains(item)) {
+      var own = Array.prototype.find.call(item.querySelectorAll(PANEL), function (p) { return p.closest(ITEM) === item; });
+      if (own) return own;
+    }
+    var key = trigger.getAttribute('data-svp-trigger');
+    if (!key) return null;
+    return Array.prototype.find.call(scope.querySelectorAll(PANEL), function (p) { return p.getAttribute('data-svp-panel') === key; }) || null;
+  }
+
+  function wireMenu(scope, hub, opts) {
+    opts = opts || {};
+    var openPanel = null;
+
+    // Keep overflow hidden while a panel animates open; enable scrolling only
+    // afterwards and only if the content actually exceeds the max height.
+    function armScroll(panel) {
+      var inner = panel && panel.querySelector('.svp-panel__inner');
+      if (!inner) return;
+      clearTimeout(inner.__svpScrollT);
+      inner.__svpScrollT = setTimeout(function () {
+        if (panel.classList.contains('is-open') && inner.scrollHeight > inner.clientHeight + 1) {
+          inner.classList.add('svp-can-scroll');
+        }
+      }, 450);
+    }
+
+    function setOpen(panel) {
+      openPanel = panel;
+      scope.querySelectorAll(PANEL).forEach(function (p) {
+        var on = p === panel;
+        p.classList.toggle('is-open', on);
+        p.setAttribute('aria-hidden', on ? 'false' : 'true');
+        var inner = p.querySelector('.svp-panel__inner');
+        if (inner && !on) { inner.classList.remove('svp-can-scroll'); clearTimeout(inner.__svpScrollT); }
+        var item = p.closest(ITEM);
+        if (item) item.classList.toggle('is-open', on);
+      });
+      scope.querySelectorAll(TRIGGER).forEach(function (b) {
+        var on = !!panel && panelFor(scope, b) === panel;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-expanded', on ? 'true' : 'false');
+      });
+      hub.classList.toggle('is-expanded', !!panel);
+      armScroll(panel);
+      if (opts.onToggle) opts.onToggle(panel);
+    }
+
+    scope.addEventListener('click', function (e) {
+      var trigger = e.target.closest && e.target.closest(TRIGGER);
+      if (!trigger || !scope.contains(trigger)) return;
+      var panel = panelFor(scope, trigger);
+      if (!panel) return;
+      e.preventDefault();
+      setOpen(openPanel === panel ? null : panel);
+    });
+    scope.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(scope, b)) b.setAttribute('aria-expanded', 'false'); });
+    scope.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
+    if (opts.esc !== false) {
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openPanel) setOpen(null); });
+    }
+    return { setOpen: setOpen, isOpen: function () { return openPanel; } };
+  }
+
+  /* ---------- Full canvas ---------- */
+
   function init(root) {
     if (root.__svp) return;
     root.__svp = true;
@@ -48,9 +128,11 @@
     var viewport = root.querySelector('[data-svp-viewport]');
     var world = root.querySelector('[data-svp-world]');
     var hub = root.querySelector('[data-svp-hub]');
-    if (!viewport || !world || !hub) return;
+    if (!hub) return;
+    var hasCanvas = !!(viewport && world);
 
     var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var editMode = /[?&]edit=1/i.test(location.search);
 
     var ds = root.dataset;
     var base = ds.svpSrc || DEFAULT_BASE;
@@ -59,22 +141,23 @@
     var count = parseInt(ds.svpCount, 10) || 24;
     var aspects = (ds.svpAspects || '').split(',').map(parseAspect);
 
-    document.documentElement.classList.add('svp-lock');
-    root.classList.add('svp-no-anim');
+    if (hasCanvas) {
+      document.documentElement.classList.add('svp-lock');
+      root.classList.add('svp-no-anim');
+    }
 
     var vw = 0, vh = 0, mobile = false, hubGap = 28, margin = 14;
     var hubBase = { w: 0, h: 0 };
     var hubNow = { w: 0, h: 0 };
-    var openPanel = null;
     var zoom = null;
     var originY = 0;
     var sizer = null;
+    var lastR = null;
 
     /* ---------- Tiles (Navigator / DOM order = placement order) ---------- */
 
     var rand = rng(20210);
     var tiles = [];
-    var authored = world.querySelectorAll('[data-svp-tile]');
 
     function buildTile(el, src, aspect, title, i) {
       el.classList.add('svp-tile');
@@ -106,22 +189,26 @@
       };
     }
 
-    if (authored.length) {
-      Array.prototype.forEach.call(authored, function (el, i) {
-        var src = el.getAttribute('data-src') || pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1));
-        tiles.push(buildTile(el, resolveSrc(src, base), parseAspect(el.getAttribute('data-aspect')), el.getAttribute('data-title'), i));
-        world.appendChild(el);
-      });
-    } else {
-      var frag = document.createDocumentFragment();
-      for (var i = 0; i < count; i++) {
-        var el = document.createElement('div');
-        tiles.push(buildTile(el, base + pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1)), aspects[i], '', i));
-        frag.appendChild(el);
+    var ordered = [];
+    if (hasCanvas) {
+      var authored = world.querySelectorAll('[data-svp-tile]');
+      if (authored.length) {
+        Array.prototype.forEach.call(authored, function (el, i) {
+          var src = el.getAttribute('data-src') || pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1));
+          tiles.push(buildTile(el, resolveSrc(src, base), parseAspect(el.getAttribute('data-aspect')), el.getAttribute('data-title'), i));
+          world.appendChild(el);
+        });
+      } else {
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < count; i++) {
+          var el = document.createElement('div');
+          tiles.push(buildTile(el, base + pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1)), aspects[i], '', i));
+          frag.appendChild(el);
+        }
+        world.appendChild(frag);
       }
-      world.appendChild(frag);
+      ordered = tiles.slice().sort(function (a, b) { return a.order - b.order || a.idx - b.idx; });
     }
-    var ordered = tiles.slice().sort(function (a, b) { return a.order - b.order || a.idx - b.idx; });
 
     /* ---------- Hub measuring (predicts the final size before CSS transitions run) ---------- */
 
@@ -132,18 +219,17 @@
       clone.classList.add('svp-hub--measure');
       clone.classList.toggle('is-expanded', !!panel);
       clone.setAttribute('aria-hidden', 'true');
-      var panels = clone.querySelectorAll('[data-svp-panel], .svp-panel');
-      var real = hub.querySelectorAll('[data-svp-panel], .svp-panel');
+      var panels = clone.querySelectorAll(PANEL);
+      var real = hub.querySelectorAll(PANEL);
       Array.prototype.forEach.call(panels, function (p, k) { p.classList.toggle('is-open', real[k] === panel); });
-      world.appendChild(clone);
+      (world || document.body).appendChild(clone);
       var r = { w: clone.offsetWidth, h: clone.offsetHeight };
-      world.removeChild(clone);
+      (world || document.body).removeChild(clone);
       return r;
     }
 
-    /* ---------- Outer-in scatter layout ---------- */
+    /* ---------- Outer-in scatter layout (desktop) ---------- */
 
-    // Layout rectangle centred on the hub: the viewport on desktop, a tall canvas on mobile.
     function layoutRect() {
       var w = vw - 2 * margin;
       if (!mobile) return { w: w, h: vh - 2 * margin };
@@ -152,11 +238,9 @@
       return { w: w, h: Math.max(vh - 2 * margin, need / w) };
     }
 
-    // Even, corner-anchored slot positions (centroidal relaxation with fixed corners).
     function makeSlots(R, w0, h0, n) {
       var dx = R.w / 2 - w0 / 2, dy = R.h / 2 - h0 / 2;
       var ex = (hubBase.w / 2 + hubGap) + w0 / 2, ey = (hubBase.h / 2 + hubGap) + h0 / 2;
-      // Sample a slightly larger area so boundary centroids land on the frame instead of half a cell inside it.
       var ox = w0 * 0.42, oy = h0 * 0.42;
       var step = Math.max(6, Math.sqrt(((R.w + 2 * ox) * (R.h + 2 * oy)) / 2600));
       var S = [];
@@ -187,7 +271,6 @@
           P[q][1] = clamp(sy[q] / sc[q], -dy, dy);
         }
       }
-      // Slots near the frame hug that edge, so corners and outer edges are filled first.
       return P.map(function (p) {
         var e = { x: p[0], y: p[1], left: p[0] <= -dx + w0 * 0.3, right: p[0] >= dx - w0 * 0.3,
           top: p[1] <= -dy + h0 * 0.3, bottom: p[1] >= dy - h0 * 0.3 };
@@ -196,7 +279,6 @@
       });
     }
 
-    // Outer ring clockwise from the top-left corner, then the inner slots clockwise.
     function orderSlots(slots, R) {
       var a0 = Math.atan2(-R.h, -R.w);
       function ang(s) { var a = Math.atan2(s.y, s.x) - a0; return a < 0 ? a + Math.PI * 2 : a; }
@@ -235,7 +317,6 @@
         }
         for (i = 0; i < n; i++) {
           var t = ordered[i];
-          // Clear the hub along the shortest axis (keeps the inner boundary uneven / "spiky").
           var px = hw + t.w / 2 - Math.abs(t.hx), py = hh + t.h / 2 - Math.abs(t.hy);
           if (px > 0 && py > 0) {
             if (px < py) t.hx += (t.hx < 0 ? -1 : 1) * px; else t.hy += (t.hy < 0 ? -1 : 1) * py;
@@ -246,11 +327,11 @@
       }
     }
 
-    // Grow tiles into the free space around them (up to +40%) until neighbours sit roughly
-    // `minGap` apart, so the frame fills evenly without forcing extra overlap.
     function gapBetween(x, y, w, h, o) {
       return Math.max(Math.abs(x - o.hx) - (w + o.w) / 2, Math.abs(y - o.hy) - (h + o.h) / 2);
     }
+
+    // Grow tiles into the free space around them so the frame fills evenly.
     function grow(R, hw, hh, minGap) {
       var n = ordered.length;
       for (var pass = 0; pass < 14; pass++) {
@@ -299,7 +380,6 @@
       var slots = orderSlots(makeSlots(R, w0, h0, n), R);
       var free = slots.slice(), assign = new Array(n);
 
-      // Zoned tiles pick first: the free slot pointing most towards their zone.
       ordered.forEach(function (t, k) {
         if (!t.zone) return;
         var zl = Math.hypot(t.zone[0], t.zone[1]), best = -1, bs = -Infinity;
@@ -318,24 +398,78 @@
         t.w0 = t.w;
         var jx = (15 + t.jx * 15) * t.sx, jy = (15 + t.jy * 15) * t.sy;
         var x0 = -R.w / 2 + t.w / 2, x1 = R.w / 2 - t.w / 2, y0 = -R.h / 2 + t.h / 2, y1 = R.h / 2 - t.h / 2;
-        // Edge slots hug their edge (tiny inward jitter) and jitter along it; inner slots jitter freely.
         t.hx = s.left ? x0 + t.jx * 6 : s.right ? x1 - t.jx * 6 : s.x + jx;
         t.hy = s.top ? y0 + t.jy * 6 : s.bottom ? y1 - t.jy * 6 : s.y + jy;
         t.hx = clamp(t.hx, x0, x1);
         t.hy = clamp(t.hy, y0, y1);
       });
-      relax(R, hw, hh, 120);
+      relax(R, hw, hh, 60);
       if (!valid(hw, hh)) return false;
       grow(R, hw, hh, mobile ? 10 : 18);
       return true;
     }
 
+    /* ---------- Manual placement via data-svp-positions="x,y;x,y;…" ---------- */
+
+    function parsePositions(str) {
+      if (!str) return null;
+      var out = String(str).split(/[;|]/).map(function (p) {
+        var q = p.split(','), x = parseFloat(q[0]), y = parseFloat(q[1]);
+        return isFinite(x) && isFinite(y) ? { x: x, y: y } : null;
+      });
+      return out.every(Boolean) ? out : null;
+    }
+
+    function layoutManual(R, positions) {
+      var n = ordered.length;
+      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
+      var area = 0.85 * (R.w * R.h - 4 * hw * hh) / n;
+      ordered.forEach(function (t, k) {
+        sizeTile(t, area);
+        t.w0 = t.w;
+        t.slot = {};
+        var p = positions[t.idx];
+        t.hx = clamp((p.x / 100 - 0.5) * R.w, -R.w / 2 + t.w / 2, R.w / 2 - t.w / 2);
+        t.hy = clamp((p.y / 100 - 0.5) * R.h, -R.h / 2 + t.h / 2, R.h / 2 - t.h / 2);
+      });
+      relax(R, hw, hh, 60);
+      return valid(hw, hh);
+    }
+
+    /* ---------- Mobile: single full-width column above and below the hub ---------- */
+
+    function layoutColumn() {
+      var n = ordered.length, half = Math.ceil(n / 2);
+      var gapY = 14, w = vw - 2 * margin, i, t;
+      var y = -hubBase.h / 2 - hubGap;
+      for (i = 0; i < half; i++) {
+        t = ordered[i];
+        t.w = w; t.h = w / t.aspect; t.hx = 0;
+        y -= t.h; t.hy = y + t.h / 2; y -= gapY;
+      }
+      y = hubBase.h / 2 + hubGap;
+      for (i = half; i < n; i++) {
+        t = ordered[i];
+        t.w = w; t.h = w / t.aspect; t.hx = 0;
+        t.hy = y + t.h / 2; y += t.h + gapY;
+      }
+    }
+
     function layoutAll() {
-      var R = layoutRect();
-      var fill = mobile ? 0.9 : 0.95;
-      for (var tries = 0; tries < 14; tries++) {
-        if (packOuterIn(R, fill)) break;
-        fill *= 0.95;
+      lastR = layoutRect();
+      if (mobile) {
+        layoutColumn();
+      } else {
+        var done = false;
+        var positions = parsePositions(ds.svpPositions);
+        if (positions && positions.length >= ordered.length) done = layoutManual(lastR, positions);
+        if (!done) {
+          var fill = 0.85;
+          for (var tries = 0; tries < 14; tries++) {
+            if (packOuterIn(lastR, fill)) break;
+            fill *= 0.95;
+          }
+        }
       }
       applyTargets();
     }
@@ -495,9 +629,12 @@
 
     /* ---------- Click-to-zoom ---------- */
 
-    var backdrop = document.createElement('div');
-    backdrop.className = 'svp-zoom-backdrop';
-    root.appendChild(backdrop);
+    var backdrop = null;
+    if (hasCanvas) {
+      backdrop = document.createElement('div');
+      backdrop.className = 'svp-zoom-backdrop';
+      root.appendChild(backdrop);
+    }
 
     function setRect(el, x, y, w, h) {
       el.style.left = x + 'px'; el.style.top = y + 'px';
@@ -505,6 +642,7 @@
     }
 
     function openZoom(t) {
+      if (editMode) return;
       if (zoom) { closeZoom(); return; }
       var rr = root.getBoundingClientRect(), r = t.el.getBoundingClientRect();
       var a = t.img.naturalWidth ? t.img.naturalWidth / t.img.naturalHeight : t.aspect;
@@ -542,75 +680,113 @@
       }, reducedMotion ? 0 : 620);
     }
 
-    backdrop.addEventListener('click', closeZoom);
-    world.addEventListener('click', function (e) {
-      var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
-      if (!tileEl) return;
-      var t = tiles.find(function (x) { return x.el === tileEl; });
-      if (t) openZoom(t);
-    });
-    viewport.addEventListener('dragstart', function (e) { e.preventDefault(); });
-    tiles.forEach(function (t) {
-      t.el.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(t); }
+    if (hasCanvas) {
+      backdrop.addEventListener('click', closeZoom);
+      world.addEventListener('click', function (e) {
+        if (editMode) return;
+        var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!tileEl) return;
+        var t = tiles.find(function (x) { return x.el === tileEl; });
+        if (t) openZoom(t);
       });
-    });
+      viewport.addEventListener('dragstart', function (e) { e.preventDefault(); });
+      tiles.forEach(function (t) {
+        t.el.addEventListener('keydown', function (e) {
+          if (editMode) return;
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(t); }
+        });
+      });
+    }
 
-    /* ---------- Hub menu: each trigger maps 1:1 to the panel in its own menu item ---------- */
+    /* ---------- ?edit=1 drag mode + Copy Positions toolbar ---------- */
 
-    var ITEM = '[data-svp-item], .svp-menu-item';
-    var PANEL = '[data-svp-panel], .svp-panel';
-    var TRIGGER = '[data-svp-trigger], .svp-menu-link';
-
-    function panelFor(trigger) {
-      var item = trigger.closest(ITEM);
-      if (item && root.contains(item)) {
-        var own = Array.prototype.find.call(item.querySelectorAll(PANEL), function (p) { return p.closest(ITEM) === item; });
-        if (own) return own;
+    function copyText(s, cb) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(s).then(function () { cb(true); }, function () { cb(false); });
+        return;
       }
-      var key = trigger.getAttribute('data-svp-trigger');
-      if (!key) return null;
-      return Array.prototype.find.call(root.querySelectorAll(PANEL), function (p) { return p.getAttribute('data-svp-panel') === key; }) || null;
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = s; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); ta.remove(); cb(true);
+      } catch (e) { cb(false); }
     }
 
-    function setOpen(panel) {
-      openPanel = panel;
-      root.querySelectorAll(PANEL).forEach(function (p) {
-        var on = p === panel;
-        p.classList.toggle('is-open', on);
-        p.setAttribute('aria-hidden', on ? 'false' : 'true');
-        var item = p.closest(ITEM);
-        if (item) item.classList.toggle('is-open', on);
+    var dragging = null;
+    function setupEditor() {
+      if (!editMode || !hasCanvas) return;
+      root.classList.add('svp-editing');
+      var bar = document.createElement('div');
+      bar.className = 'svp-editbar';
+      var hint = document.createElement('span');
+      hint.className = 'svp-editbar__hint';
+      hint.textContent = 'Edit mode — drag clips, then copy positions into data-svp-positions';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'svp-editbar__btn';
+      btn.textContent = 'Copy positions';
+      bar.appendChild(hint);
+      bar.appendChild(btn);
+      root.appendChild(bar);
+      btn.addEventListener('click', function () {
+        if (!lastR) return;
+        var out = tiles.map(function (t) {
+          return ((t.hx + lastR.w / 2) / lastR.w * 100).toFixed(1) + ',' + ((t.hy + lastR.h / 2) / lastR.h * 100).toFixed(1);
+        }).join(';');
+        copyText(out, function (ok) {
+          btn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
+          if (!ok) window.prompt('data-svp-positions:', out);
+          setTimeout(function () { btn.textContent = 'Copy positions'; }, 1600);
+        });
       });
-      root.querySelectorAll(TRIGGER).forEach(function (b) {
-        var on = !!panel && panelFor(b) === panel;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-expanded', on ? 'true' : 'false');
+
+      var wc = null;
+      viewport.addEventListener('pointerdown', function (e) {
+        if (mobile) return;
+        var el = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!el) return;
+        var t = tiles.find(function (x) { return x.el === el; });
+        if (!t) return;
+        e.preventDefault();
+        var wr = world.getBoundingClientRect();
+        wc = { x: wr.left + wr.width / 2, y: wr.top + wr.height / 2 };
+        dragging = t;
+        t.el.classList.add('is-dragging');
       });
-      hubNow = panel ? measureHub(panel) : hubBase;
-      hub.classList.toggle('is-expanded', !!panel);
-      root.classList.toggle('is-open', !!panel);
-      applyTargets();
-      if (panel) centerOnHub(true);
+      window.addEventListener('pointermove', function (e) {
+        if (!dragging || !wc) return;
+        dragging.hx = e.clientX - wc.x;
+        dragging.hy = e.clientY - wc.y;
+        dragging.tx = dragging.hx;
+        dragging.ty = dragging.hy;
+        dragging.el.style.transform = 'translate3d(' + (dragging.tx - dragging.w / 2).toFixed(1) + 'px,' + (dragging.ty - dragging.h / 2).toFixed(1) + 'px,0)';
+      });
+      window.addEventListener('pointerup', function () {
+        if (dragging) { dragging.el.classList.remove('is-dragging'); dragging = null; }
+      });
     }
 
-    root.addEventListener('click', function (e) {
-      var trigger = e.target.closest && e.target.closest(TRIGGER);
-      if (!trigger || !root.contains(trigger)) return;
-      var panel = panelFor(trigger);
-      if (!panel) return;
-      e.preventDefault();
-      setOpen(openPanel === panel ? null : panel);
+    /* ---------- Menu wiring ---------- */
+
+    var menu = wireMenu(hasCanvas ? root : hub, hub, {
+      esc: false,
+      onToggle: function (panel) {
+        if (hasCanvas) {
+          hubNow = panel ? measureHub(panel) : hubBase;
+          root.classList.toggle('is-open', !!panel);
+          applyTargets();
+          if (panel) centerOnHub(true);
+        }
+      }
     });
-    root.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(b)) b.setAttribute('aria-expanded', 'false'); });
-    root.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if (zoom) closeZoom(); else if (openPanel) setOpen(null);
+      if (zoom) closeZoom(); else if (menu.isOpen()) menu.setOpen(null);
     });
 
-    /* ---------- Measure / resize ---------- */
+    /* ---------- Measure / resize / boot ---------- */
 
     function measure() {
       vw = viewport.clientWidth;
@@ -620,35 +796,37 @@
       hubGap = mobile ? 18 : 28;
       setMode();
       hubBase = measureHub(null);
-      hubNow = openPanel ? measureHub(openPanel) : hubBase;
+      hubNow = menu.isOpen() ? measureHub(menu.isOpen()) : hubBase;
     }
 
     var resizeTimer = 0, lastW = 0, lastH = 0;
-    window.addEventListener('resize', function () {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(function () {
-        var w = viewport.clientWidth, h = viewport.clientHeight;
-        if (w === lastW && (h === lastH || w <= MOBILE_MAX)) return;
-        lastW = w; lastH = h;
-        if (zoom) closeZoom();
-        measure();
-        layoutAll();
-      }, 150);
-    });
-
-    /* ---------- Boot ---------- */
+    if (hasCanvas) {
+      window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          var w = viewport.clientWidth, h = viewport.clientHeight;
+          if (w === lastW && (h === lastH || w <= MOBILE_MAX)) return;
+          lastW = w; lastH = h;
+          if (zoom) closeZoom();
+          measure();
+          layoutAll();
+        }, 150);
+      });
+    }
 
     function boot() {
       measure();
       lastW = vw; lastH = vh;
       layoutAll();
       centerOnHub(false);
+      setupEditor();
       root.classList.add('is-ready');
       requestAnimationFrame(function () {
         requestAnimationFrame(function () { root.classList.remove('svp-no-anim'); });
       });
       scheduleLoads();
     }
+    if (!hasCanvas) return;
     if (document.fonts && document.fonts.ready) {
       var booted = false;
       setTimeout(function () { if (!booted) { booted = true; boot(); } }, 800);
@@ -662,6 +840,12 @@
 
   function start() {
     document.querySelectorAll('[data-svp-root]').forEach(init);
+    // Standalone accordion: any [data-svp-hub] without a canvas root still gets the menu.
+    document.querySelectorAll('[data-svp-hub]').forEach(function (h) {
+      if (h.__svpMenu || h.closest('[data-svp-root]')) return;
+      h.__svpMenu = true;
+      wireMenu(h, h, {});
+    });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
