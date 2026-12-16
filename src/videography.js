@@ -88,31 +88,89 @@
   function wireMenu(scope, hub, opts) {
     opts = opts || {};
     var openKey = null;
+    var mobileMq = window.matchMedia('(max-width: 767px)');
+    var reducedMq = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-    // Keep overflow hidden while a panel animates open; enable scrolling only
-    // afterwards and only if the content actually exceeds the max height.
-    function armScroll(panel) {
-      var inner = panel && panel.querySelector('.svp-panel__inner');
+    function panelInner(panel) { return panel && panel.querySelector('.svp-panel__inner'); }
+
+    function updateScroll(panel) {
+      var inner = panelInner(panel);
+      if (!inner) return;
+      var overflows = panel.classList.contains('is-open') && inner.scrollHeight > inner.clientHeight + 1;
+      inner.classList.toggle('svp-can-scroll', overflows);
+    }
+
+    // Scrolling is enabled only after the open transition has finished and only
+    // when the capped inner box actually overflows; non-overflowing panels stay
+    // overflow:hidden and therefore cannot display false scrollbars.
+    function armScroll(panel, animation) {
+      var inner = panelInner(panel);
       if (!inner) return;
       clearTimeout(inner.__svpScrollT);
-      inner.__svpScrollT = setTimeout(function () {
-        if (panel.classList.contains('is-open') && inner.scrollHeight > inner.clientHeight + 1) {
-          inner.classList.add('svp-can-scroll');
+      inner.classList.remove('svp-can-scroll');
+      var done = false;
+      function finish() {
+        if (done) return;
+        done = true;
+        updateScroll(panel);
+      }
+      if (animation && animation.finished) animation.finished.then(finish, function () {});
+      inner.__svpScrollT = setTimeout(finish, 470);
+    }
+
+    function cssMs(value, fallback) {
+      value = String(value || '').trim();
+      var n = parseFloat(value);
+      if (!isFinite(n)) return fallback;
+      return value.indexOf('ms') !== -1 ? n : n * 1000;
+    }
+
+    // Mobile browsers are unreliable animating grid rows/max-height in this
+    // nested flex accordion. Animate explicit pixel heights with WAAPI instead;
+    // the class is applied immediately, while the animation visually interpolates
+    // from the current height to the measured final height. Rapid panel switches
+    // cancel cleanly from their current intermediate height.
+    function setPanelOpen(panel, on) {
+      var wasOpen = panel.classList.contains('is-open');
+      if (!mobileMq.matches || reducedMq.matches || typeof panel.animate !== 'function') {
+        panel.classList.toggle('is-open', on);
+        return null;
+      }
+      var startHeight = panel.getBoundingClientRect().height;
+      if (panel.__svpPanelAnim) panel.__svpPanelAnim.cancel();
+      panel.classList.toggle('is-open', on);
+      var endHeight = panel.getBoundingClientRect().height;
+      if (wasOpen === on || Math.abs(endHeight - startHeight) < 1) return null;
+      var cs = getComputedStyle(panel);
+      var duration = cssMs(cs.getPropertyValue('--svp-hub-ms'), 380);
+      var easing = (cs.getPropertyValue('--svp-menu-ease') || '').trim() || 'cubic-bezier(0.05, 0.88, 0.2, 1)';
+      var animation = panel.animate(
+        [{ height: startHeight + 'px' }, { height: endHeight + 'px' }],
+        { duration: duration, easing: easing, fill: 'both' }
+      );
+      panel.__svpPanelAnim = animation;
+      function settle() {
+        if (panel.__svpPanelAnim === animation) {
+          panel.__svpPanelAnim = null;
+          animation.cancel();
         }
-      }, 450);
+      }
+      if (animation.finished) animation.finished.then(settle, function () {});
+      else animation.onfinish = settle;
+      return animation;
     }
 
     function setOpen(key) {
       openKey = key;
       scope.querySelectorAll(PANEL).forEach(function (p) {
         var on = !!key && panelKey(p) === key;
-        p.classList.toggle('is-open', on);
+        var animation = setPanelOpen(p, on);
         p.setAttribute('aria-hidden', on ? 'false' : 'true');
-        var inner = p.querySelector('.svp-panel__inner');
+        var inner = panelInner(p);
         if (inner && !on) { inner.classList.remove('svp-can-scroll'); clearTimeout(inner.__svpScrollT); }
         var item = p.closest(ITEM);
         if (item) item.classList.toggle('is-open', on);
-        if (on) armScroll(p);
+        if (on) armScroll(p, animation);
       });
       scope.querySelectorAll(TRIGGER).forEach(function (b) {
         var panel = panelFor(scope, b);
@@ -142,7 +200,22 @@
     if (opts.esc !== false) {
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openKey) setOpen(null); });
     }
-    return { setOpen: setOpen, isOpen: function () { return openKey; } };
+    return {
+      setOpen: setOpen,
+      isOpen: function () { return openKey; },
+      refreshScroll: function () {
+        if (!openKey) return;
+        scope.querySelectorAll(PANEL).forEach(function (p) { if (panelKey(p) === openKey) updateScroll(p); });
+      },
+      cancelAnimations: function () {
+        scope.querySelectorAll(PANEL).forEach(function (p) {
+          if (p.__svpPanelAnim) {
+            p.__svpPanelAnim.cancel();
+            p.__svpPanelAnim = null;
+          }
+        });
+      }
+    };
   }
 
   /* ---------- Full canvas ---------- */
@@ -759,26 +832,33 @@
         t.ty = t.hy + t.ndy;
       }
       if (!dw && !dh) return;
-      // True radial expansion: every clip moves away from the viewport/world
-      // center (vw/2,vh/2 in screen coordinates). Travel is intentionally modest
-      // and distance-aware, then clamped to the viewport; the expanded-hub
-      // barrier remains the final hard constraint after every separation pass.
+      // True radial expansion: every clip is displaced from its resting position
+      // along the outward ray from the viewport/world center (vw/2,vh/2 in screen
+      // coordinates). A quadratic near-center falloff gives center clips obvious
+      // travel while retaining a small non-zero floor for even the farthest edge
+      // clips. Viewport clamping prevents blowout; hub clearance remains final.
       var pad = clamp(28 * (0.65 + 0.65 * settings.push), 20, 42);
       var hw = hubNow.w / 2 + pad, hh = hubNow.h / 2 + pad;
       var growth = Math.max(dw, dh);
-      var radial = (12 + growth * 0.32) * settings.push;
+      var radial = (42 + growth * 0.5) * settings.push;
       var maxD = Math.hypot(vw, vh) / 2 || 1;
       for (i = 0; i < n; i++) {
         var tr = tiles[i];
         var rx = tr.tx, ry = tr.ty - tr.cycY;
         var dist = Math.hypot(rx, ry);
         if (dist < 1) { rx = 0; ry = -1; dist = 1; }
-        // Edge clips still participate (minimum ~68% travel), instead of staying still.
-        var falloff = clamp(1.03 - (dist / maxD) * 0.35, 0.68, 1);
-        tr.tx += (rx / dist) * radial * falloff;
-        tr.ty += (ry / dist) * radial * falloff;
+        var near = 1 - clamp(dist / maxD, 0, 1);
+        var falloff = 0.16 + 0.84 * near * near;
+        tr.restX = tr.tx;
+        tr.restY = tr.ty;
+        tr.radUX = rx / dist;
+        tr.radUY = ry / dist;
+        tr.radNeed = radial * falloff;
+        tr.tx += tr.radUX * tr.radNeed;
+        tr.ty += tr.radUY * tr.radNeed;
       }
       for (i = 0; i < n; i++) {
+        enforceRadialNeed(tiles[i]);
         clampTargetToViewport(tiles[i]);
         pushOutBarrier(tiles[i], hw, hh);
       }
@@ -787,10 +867,23 @@
           if (tiles[i].cycle === tiles[j].cycle) separate(tiles[i], tiles[j]);
         }
         for (i = 0; i < n; i++) {
+          enforceRadialNeed(tiles[i]);
           clampTargetToViewport(tiles[i]);
           pushOutBarrier(tiles[i], hw, hh);
         }
       }
+    }
+
+    // Preserve the radial component after neighbor separation: separation may
+    // redistribute clips sideways, but it should not erase the requested
+    // center-out travel unless viewport clamping physically prevents it.
+    function enforceRadialNeed(t) {
+      if (!t.radNeed) return;
+      var projected = (t.tx - t.restX) * t.radUX + (t.ty - t.restY) * t.radUY;
+      var missing = t.radNeed - projected;
+      if (missing <= 0) return;
+      t.tx += t.radUX * missing;
+      t.ty += t.radUY * missing;
     }
 
     function pushOutBarrier(t, hw, hh) {
@@ -1517,11 +1610,13 @@
       hubGap = mobile ? 18 : (vw < 1250 ? Math.round(22 + 6 * clamp((vw - 768) / (1250 - 768), 0, 1)) : 28);
       targetGap = mobile ? 10 : (vw < 1250 ? 10 + 4 * clamp((vw - 768) / (1250 - 768), 0, 1) : 14);
       if (mobile !== wasMobile || !built) {
+        if (menu && menu.cancelAnimations) menu.cancelAnimations();
         setMode();
         rebuild();
       }
       hubBase = measureHub(null);
       hubNow = menu.isOpen() ? measureHub(menu.isOpen()) : hubBase;
+      if (menu.refreshScroll) menu.refreshScroll();
     }
 
     var resizeTimer = 0, lastW = 0, lastH = 0;

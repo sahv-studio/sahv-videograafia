@@ -94,6 +94,7 @@ html.svp-lock body {
   gap: 10px;
   width: 100%;
 }
+.svp-root .svp-mobile-group--top,
 .svp-root .svp-mobile-group--bottom { align-items: flex-end; }
 .svp-root .svp-mobile-col {
   flex: 1 1 0;
@@ -194,12 +195,11 @@ html.svp-lock body {
 }
 .svp-panel.is-open { grid-template-rows: 1fr; }
 
-/* Panels cap their height and scroll vertically when package/content blocks
-   exceed the available menu area. */
+/* Panels cap their height. Scrolling is enabled conditionally by JS only when
+   the capped content actually overflows, preventing false scrollbars. */
 .svp-panel__inner {
   min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   opacity: 0;
   transition: opacity 0.25s ease;
   user-select: text;
@@ -340,14 +340,10 @@ html.svp-lock body {
 @media (max-width: 767px) {
   .svp-panel {
     display: block;
-    max-height: 0;
+    height: 0;
     overflow: hidden;
-    transition: max-height var(--svp-hub-ms) var(--svp-menu-ease);
   }
-  .svp-panel.is-open { max-height: 52vh; }
-  @supports (height: 1svh) {
-    .svp-panel.is-open { max-height: 52svh; }
-  }
+  .svp-panel.is-open { height: auto; }
 
   .svp-editbar {
     bottom: 8px;
@@ -447,7 +443,7 @@ html.svp-lock body {
     gap: 14px;
     width: 100%;
     max-width: 480px;
-    max-height: min(56vh, 540px);
+    max-height: min(42vh, 360px);
     margin: 0 auto;
     text-align: left;
     scrollbar-width: thin;
@@ -530,9 +526,9 @@ html.svp-lock body {
       --svp-radius: 6px;
     }
     .svp-hub { padding: 60px 20px; }
-    .svp-panel__inner { max-height: 52vh; }
+    .svp-panel__inner { max-height: min(42vh, 340px); }
     @supports (height: 1svh) {
-      .svp-panel__inner { max-height: 52svh; }
+      .svp-panel__inner { max-height: min(42svh, 340px); }
     }
   }
 }
