@@ -18,11 +18,11 @@
 .svp-root {
   --svp-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --svp-tile-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --svp-hub-ms: 380ms;
+  --svp-hub-ms: 500ms;
   --svp-tile-ms: 500ms;
-  --svp-push-dur: 420ms;
-  --svp-push-ease: cubic-bezier(0.05, 0.88, 0.2, 1);
-  --svp-menu-ease: cubic-bezier(0.05, 0.88, 0.2, 1);
+  --svp-push-dur: 500ms;
+  --svp-push-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --svp-menu-ease: cubic-bezier(0.16, 1, 0.3, 1);
   position: fixed;
   inset: 0;
   z-index: 1;
@@ -93,6 +93,7 @@ html.svp-lock body {
   align-items: flex-start;
   gap: 10px;
   width: 100%;
+  transform: translateZ(0);
 }
 .svp-root .svp-mobile-group--top,
 .svp-root .svp-mobile-group--bottom { align-items: flex-end; }
@@ -109,6 +110,8 @@ html.svp-lock body {
   height: auto !important;
   transform: none !important;
   flex: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 .svp-root.is-scroll .svp-hub {
   position: relative;
@@ -127,14 +130,22 @@ html.svp-lock body {
   z-index: 1;
   cursor: pointer;
   outline: none;
+  contain: layout style paint;
   transition:
     transform var(--svp-push-dur) var(--svp-push-ease),
     width var(--svp-tile-ms) var(--svp-tile-ease),
     height var(--svp-tile-ms) var(--svp-tile-ease);
 }
 .svp-root.svp-no-anim .svp-tile { transition: none; }
+.svp-root:not(.is-scroll) .svp-tile { will-change: transform; }
 .svp-tile:focus-visible { z-index: 30; }
 .svp-tile.is-zoom-source { visibility: hidden; }
+
+/* Menu-motion compositing hints stay scoped to mobile flow so the desktop solver
+   does not allocate unnecessary persistent layers. */
+.svp-root.is-scroll.svp-menu-motion .svp-mobile-group,
+.svp-root.is-scroll.svp-menu-motion .svp-menu-item,
+.svp-root.is-scroll.svp-menu-motion .svp-hub { will-change: transform; }
 
 /* Lightweight hover lift: CSS only, no mouse tracking. */
 .svp-tile__inner {
@@ -171,6 +182,16 @@ html.svp-lock body {
 }
 .svp-tile.is-decoding .svp-tile__mosaic { opacity: 1; }
 .svp-tile.is-revealed .svp-tile__mosaic { opacity: 0; transition: opacity 0.12s linear; }
+
+/* During mobile accordion motion, the JS swaps visible animated WebPs for
+   one-frame canvas snapshots. This avoids continuously decoding/compositing 24
+   animated images while the document geometry is changing. */
+.svp-root.svp-freeze-tiles .svp-tile.svp-has-freeze .svp-tile__mosaic {
+  opacity: 1;
+  transition: none;
+  image-rendering: auto;
+}
+.svp-root.svp-freeze-tiles .svp-tile__img { opacity: 0; visibility: hidden; }
 
 /* Hub */
 .svp-hub {

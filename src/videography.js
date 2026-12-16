@@ -8,8 +8,8 @@
  * 22–28px pad), and clip-to-clip soft repulsion toward a 10–14px target gap. Same
  * seed + same viewport = same pixels, so resizing back and forth never drifts.
  *
- * Menu open: clips move only far enough to hug the expanded hub barrier
- * (plus a small configurable pad), then clamped back inside the viewport.
+ * Menu open: clips move radially outward from the viewport center with a
+ * push-scaled near-center falloff; open-state targets are not viewport-clamped.
  *
  * ?layout=1 editor: drag/tap clips to swap solver slots (desktop) or mobile
  * order slots, wheel = proportional rescale, Alt+drag = fine post-solver nudge,
@@ -115,7 +115,8 @@
         updateScroll(panel);
       }
       if (animation && animation.finished) animation.finished.then(finish, function () {});
-      inner.__svpScrollT = setTimeout(finish, 470);
+      var duration = cssMs(getComputedStyle(panel).getPropertyValue('--svp-hub-ms'), 500);
+      inner.__svpScrollT = setTimeout(finish, duration + 90);
     }
 
     function cssMs(value, fallback) {
@@ -126,24 +127,22 @@
     }
 
     // Mobile browsers are unreliable animating grid rows/max-height in this
-    // nested flex accordion. Animate explicit pixel heights with WAAPI instead;
-    // the class is applied immediately, while the animation visually interpolates
-    // from the current height to the measured final height. Rapid panel switches
-    // cancel cleanly from their current intermediate height.
-    function setPanelOpen(panel, on) {
-      var wasOpen = panel.classList.contains('is-open');
-      if (!mobileMq.matches || reducedMq.matches || typeof panel.animate !== 'function') {
-        panel.classList.toggle('is-open', on);
-        return null;
-      }
-      var startHeight = panel.getBoundingClientRect().height;
-      if (panel.__svpPanelAnim) panel.__svpPanelAnim.cancel();
-      panel.classList.toggle('is-open', on);
-      var endHeight = panel.getBoundingClientRect().height;
-      if (wasOpen === on || Math.abs(endHeight - startHeight) < 1) return null;
+    // nested flex accordion. Batch measurements and use explicit pixel-height
+    // WAAPI animations instead: all current visual heights are read before any
+    // class mutation, then all final heights are read after mutation. Rapid
+    // switches therefore start from the true intermediate heights instead of
+    // jumping through several synchronous layout states.
+    function cancelPanelAnimation(panel) {
+      if (!panel.__svpPanelAnim) return;
+      panel.__svpPanelAnim.cancel();
+      panel.__svpPanelAnim = null;
+    }
+
+    function heightAnimation(panel, startHeight, endHeight) {
+      if (Math.abs(endHeight - startHeight) < 1) return null;
       var cs = getComputedStyle(panel);
-      var duration = cssMs(cs.getPropertyValue('--svp-hub-ms'), 380);
-      var easing = (cs.getPropertyValue('--svp-menu-ease') || '').trim() || 'cubic-bezier(0.05, 0.88, 0.2, 1)';
+      var duration = cssMs(cs.getPropertyValue('--svp-hub-ms'), 500);
+      var easing = (cs.getPropertyValue('--svp-menu-ease') || '').trim() || 'cubic-bezier(0.16, 1, 0.3, 1)';
       var animation = panel.animate(
         [{ height: startHeight + 'px' }, { height: endHeight + 'px' }],
         { duration: duration, easing: easing, fill: 'both' }
@@ -161,21 +160,40 @@
     }
 
     function setOpen(key) {
+      if (opts.onBeforeToggle) opts.onBeforeToggle(key);
       openKey = key;
-      scope.querySelectorAll(PANEL).forEach(function (p) {
-        var on = !!key && panelKey(p) === key;
-        var animation = setPanelOpen(p, on);
+      var panels = Array.prototype.slice.call(scope.querySelectorAll(PANEL));
+      var fluidMobile = mobileMq.matches && !reducedMq.matches && panels.length && typeof panels[0].animate === 'function';
+      var records = panels.map(function (p) {
+        return {
+          panel: p,
+          on: !!key && panelKey(p) === key,
+          startHeight: 0,
+          endHeight: 0,
+          animation: null
+        };
+      });
+      if (fluidMobile) {
+        records.forEach(function (r) { r.startHeight = r.panel.getBoundingClientRect().height; });
+        records.forEach(function (r) { cancelPanelAnimation(r.panel); });
+      }
+      records.forEach(function (r) { r.panel.classList.toggle('is-open', r.on); });
+      if (fluidMobile) {
+        records.forEach(function (r) { r.endHeight = r.panel.getBoundingClientRect().height; });
+        records.forEach(function (r) { r.animation = heightAnimation(r.panel, r.startHeight, r.endHeight); });
+      }
+      records.forEach(function (r) {
+        var p = r.panel, on = r.on;
         p.setAttribute('aria-hidden', on ? 'false' : 'true');
         var inner = panelInner(p);
         if (inner && !on) { inner.classList.remove('svp-can-scroll'); clearTimeout(inner.__svpScrollT); }
         var item = p.closest(ITEM);
         if (item) item.classList.toggle('is-open', on);
-        if (on) armScroll(p, animation);
+        if (on) armScroll(p, r.animation);
       });
       scope.querySelectorAll(TRIGGER).forEach(function (b) {
         var panel = panelFor(scope, b);
         var on = !!key && !!panel && panelKey(panel) === key;
-        b.classList.toggle('is-active', on);
         b.setAttribute('aria-expanded', on ? 'true' : 'false');
       });
       scope.querySelectorAll('[data-svp-hub]').forEach(function (h) { h.classList.toggle('is-expanded', !!key); });
@@ -191,9 +209,6 @@
       e.preventDefault();
       var key = panelKey(panel);
       setOpen(openKey === key ? null : key);
-      // Do not leave mouse-triggered links in a persistent focus/pressed visual
-      // state; :active can still flicker during the press, then focus is released.
-      if (e.detail !== 0 && trigger.blur) setTimeout(function () { trigger.blur(); }, 120);
     });
     scope.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(scope, b)) b.setAttribute('aria-expanded', 'false'); });
     scope.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
@@ -261,7 +276,7 @@
     /* ---------- Custom layout state (per Navigator index, survives rebuilds) ---------- */
 
     var custom = [];
-    var settings = { scale: 1, push: 0.55, dur: 420 };
+    var settings = { scale: 1, push: 0.55, dur: 500 };
     function defaultCustom(n) {
       custom = [];
       for (var i = 0; i < n; i++) custom.push({ slot: i, scale: 1, z: 0, dx: 0, dy: 0, mSlot: i });
@@ -269,7 +284,7 @@
 
     function parsePositions(str, n) {
       defaultCustom(n);
-      settings = { scale: 1, push: 0.55, dur: 420 };
+      settings = { scale: 1, push: 0.55, dur: 500 };
       if (!str) return;
       str = String(str).trim();
       var entries;
@@ -373,6 +388,7 @@
         img.className = 'svp-tile__img';
         img.alt = tpl.title || '';
         img.decoding = 'async';
+        img.loading = 'lazy';
         img.draggable = false;
         inner.appendChild(img);
       }
@@ -813,77 +829,37 @@
       for (var i = 0; i < tiles.length; i++) tiles[i].el.style.zIndex = restZ(tiles[i]);
     }
 
-    /* ---------- Expanded-hub barrier push on menu open ---------- */
-
-    function clampTargetToViewport(t) {
-      if (!lastR) return;
-      var x0 = -lastR.w / 2 + t.w / 2, x1 = lastR.w / 2 - t.w / 2;
-      var y0 = -lastR.h / 2 + t.h / 2, y1 = lastR.h / 2 - t.h / 2;
-      if (x0 <= x1) t.tx = clamp(t.tx, x0, x1);
-      if (y0 <= y1) t.ty = clamp(t.ty, y0, y1);
-    }
+    /* ---------- Center-out radial push on menu open ---------- */
 
     function solveTargets() {
       var dw = Math.max(0, (hubNow.w - hubBase.w) / 2), dh = Math.max(0, (hubNow.h - hubBase.h) / 2);
-      var n = tiles.length, i, j;
+      var n = tiles.length, i;
       for (i = 0; i < n; i++) {
         var t = tiles[i];
         t.tx = t.hx + t.ndx;
         t.ty = t.hy + t.ndy;
       }
       if (!dw && !dh) return;
-      // True radial expansion: every clip is displaced from its resting position
-      // along the outward ray from the viewport/world center (vw/2,vh/2 in screen
-      // coordinates). A quadratic near-center falloff gives center clips obvious
-      // travel while retaining a small non-zero floor for even the farthest edge
-      // clips. Viewport clamping prevents blowout; hub clearance remains final.
+      // Open-state movement is intentionally unbounded by the viewport: every
+      // clip follows its own center-out ray, with quadratic near-center falloff
+      // plus a small far-edge floor. There is no sideways pair-separation pass,
+      // so far clips keep moving and nearby clips are not shoved tangentially.
       var pad = clamp(28 * (0.65 + 0.65 * settings.push), 20, 42);
       var hw = hubNow.w / 2 + pad, hh = hubNow.h / 2 + pad;
       var growth = Math.max(dw, dh);
-      var radial = (42 + growth * 0.5) * settings.push;
       var maxD = Math.hypot(vw, vh) / 2 || 1;
+      var radial = (56 + growth * 0.95 + maxD * 0.035) * settings.push;
       for (i = 0; i < n; i++) {
         var tr = tiles[i];
         var rx = tr.tx, ry = tr.ty - tr.cycY;
         var dist = Math.hypot(rx, ry);
         if (dist < 1) { rx = 0; ry = -1; dist = 1; }
         var near = 1 - clamp(dist / maxD, 0, 1);
-        var falloff = 0.16 + 0.84 * near * near;
-        tr.restX = tr.tx;
-        tr.restY = tr.ty;
-        tr.radUX = rx / dist;
-        tr.radUY = ry / dist;
-        tr.radNeed = radial * falloff;
-        tr.tx += tr.radUX * tr.radNeed;
-        tr.ty += tr.radUY * tr.radNeed;
+        var travel = radial * (0.18 + 0.82 * near * near);
+        tr.tx += (rx / dist) * travel;
+        tr.ty += (ry / dist) * travel;
+        pushOutBarrier(tr, hw, hh);
       }
-      for (i = 0; i < n; i++) {
-        enforceRadialNeed(tiles[i]);
-        clampTargetToViewport(tiles[i]);
-        pushOutBarrier(tiles[i], hw, hh);
-      }
-      for (var it = 0; it < 7; it++) {
-        for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
-          if (tiles[i].cycle === tiles[j].cycle) separate(tiles[i], tiles[j]);
-        }
-        for (i = 0; i < n; i++) {
-          enforceRadialNeed(tiles[i]);
-          clampTargetToViewport(tiles[i]);
-          pushOutBarrier(tiles[i], hw, hh);
-        }
-      }
-    }
-
-    // Preserve the radial component after neighbor separation: separation may
-    // redistribute clips sideways, but it should not erase the requested
-    // center-out travel unless viewport clamping physically prevents it.
-    function enforceRadialNeed(t) {
-      if (!t.radNeed) return;
-      var projected = (t.tx - t.restX) * t.radUX + (t.ty - t.restY) * t.radUY;
-      var missing = t.radNeed - projected;
-      if (missing <= 0) return;
-      t.tx += t.radUX * missing;
-      t.ty += t.radUY * missing;
     }
 
     function pushOutBarrier(t, hw, hh) {
@@ -895,17 +871,6 @@
       var s = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
       t.tx = dx * s;
       t.ty = dy * s + t.cycY;
-    }
-
-    function separate(a, b) {
-      var dx = b.tx - a.tx, dy = b.ty - a.ty;
-      var ox = (a.w + b.w) / 2 - Math.abs(dx) - MAX_OVERLAP * Math.min(a.w, b.w);
-      var oy = (a.h + b.h) / 2 - Math.abs(dy) - MAX_OVERLAP * Math.min(a.h, b.h);
-      if (ox <= 0 || oy <= 0) return;
-      var da = Math.hypot(a.tx, a.ty - a.cycY) + 1, db = Math.hypot(b.tx, b.ty - b.cycY) + 1;
-      var wa = da / (da + db), wb = 1 - wa;
-      if (ox < oy) { var sx = dx < 0 ? -1 : 1; a.tx -= sx * ox * wa; b.tx += sx * ox * wb; }
-      else { var sy = dy < 0 ? -1 : 1; a.ty -= sy * oy * wa; b.ty += sy * oy * wb; }
     }
 
     function applyTargets() {
@@ -938,6 +903,7 @@
       root.classList.toggle('is-scroll', mobile);
       if (sizer) { sizer.remove(); sizer = null; }
       if (!mobile) {
+        endMenuMotion();
         world.style.top = '';
         viewport.scrollTop = 0;
         originY = 0;
@@ -1001,6 +967,62 @@
         requestAnimationFrame(step);
       }
       requestAnimationFrame(step);
+    }
+
+    // During mobile menu motion, replace visible animated WebPs with one-frame
+    // canvas snapshots. Animated image decode/paint work is otherwise repeated
+    // for every geometry frame; a short static frame is imperceptible during a
+    // 500ms accordion transition and is swapped back to the live image afterwards.
+    function snapshotTile(t) {
+      if (!t.loaded || !t.img.naturalWidth || !t.img.naturalHeight) return false;
+      var r = t.el.getBoundingClientRect();
+      if (r.bottom < -240 || r.top > vh + 240) return false;
+      var W = Math.max(2, Math.round(r.width || t.w));
+      var H = Math.max(2, Math.round(r.height || t.h));
+      var c = t.canvas, ctx = c.getContext('2d');
+      var src = coverRect(t.img.naturalWidth, t.img.naturalHeight, W, H);
+      c.width = W;
+      c.height = H;
+      try {
+        ctx.imageSmoothingEnabled = true;
+        ctx.clearRect(0, 0, W, H);
+        ctx.drawImage(t.img, src[0], src[1], src[2], src[3], 0, 0, W, H);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function freezeTiles(on) {
+      if (!hasCanvas) return;
+      if (on) {
+        tiles.forEach(function (t) { t.el.classList.toggle('svp-has-freeze', snapshotTile(t)); });
+        root.classList.add('svp-freeze-tiles');
+      } else {
+        root.classList.remove('svp-freeze-tiles');
+        tiles.forEach(function (t) { t.el.classList.remove('svp-has-freeze'); });
+      }
+    }
+
+    function rootCssMs(name, fallback) {
+      var value = String(getComputedStyle(root).getPropertyValue(name) || '').trim();
+      var n = parseFloat(value);
+      if (!isFinite(n)) return fallback;
+      return value.indexOf('ms') !== -1 ? n : n * 1000;
+    }
+
+    var menuMotionTimer = 0;
+    function endMenuMotion() {
+      clearTimeout(menuMotionTimer);
+      root.classList.remove('svp-menu-motion');
+      freezeTiles(false);
+    }
+    function beginMenuMotion() {
+      if (!mobile || reducedMotion) return;
+      freezeTiles(true);
+      root.classList.add('svp-menu-motion');
+      clearTimeout(menuMotionTimer);
+      menuMotionTimer = setTimeout(endMenuMotion, rootCssMs('--svp-hub-ms', 500) + 140);
     }
 
     var relayoutTimer = 0;
@@ -1584,6 +1606,7 @@
 
     var menu = wireMenu(hasCanvas ? root : realHub, realHub, {
       esc: false,
+      onBeforeToggle: function () { if (hasCanvas) beginMenuMotion(); },
       onToggle: function (key) {
         if (hasCanvas) {
           hubNow = key ? measureHub(key) : hubBase;
