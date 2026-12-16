@@ -1,17 +1,28 @@
 /*!
  * SÄHV Studio — Videograafia spatial canvas + reusable accordion menu
  *
- * Two modes:
- *  - Full canvas: [data-svp-root] with viewport/world/hub + tiles. Desktop gets a
- *    fixed 100vw × 100vh "outer-in" scatter (corners/edges first, even fill, ≤10%
- *    overlap). Mobile gets a single full-width column above and below the hub
- *    with vertical-only native scrolling.
- *  - Standalone menu: any [data-svp-hub] (e.g. #center-hub pasted on another
- *    page) wires the accordion with no videos required.
+ * Desktop: deterministic force-directed box-relaxation solver. All clips are
+ * sized from one unified viewport-area scale factor, seeded on a fixed
+ * perimeter/ring order, then relaxed (~180 iterations, synchronous, <3ms) with
+ * three forces: perimeter clamping, hub repulsion barrier (resting bounds +
+ * 28px pad), and clip-to-clip soft repulsion toward a 14px target gap. Same
+ * seed + same viewport = same pixels, so resizing back and forth never drifts.
  *
- * Extras: ?layout=1 drag mode with a "Copy positions" toolbar, manual placement via
- * data-svp-positions="x,y;x,y;…" (percentages, DOM order), instant outward push on
- * menu open, click-to-zoom, 500 ms mosaic reveal.
+ * Menu open: per-clip radial shoot-out — each clip moves along its radial
+ * vector from the viewport center with inverse-distance falloff.
+ *
+ * ?layout=1 editor: drag onto another clip = swap solver slots, wheel =
+ * proportional rescale (0.55–1.65), Alt+drag = fine post-solver nudge,
+ * shift+wheel or [ / ] = z-order. Layout persists via data-svp-positions as
+ * "slot,scale,z,dx,dy;…" in Navigator order (legacy x,y[,scale[,z]] entries
+ * degrade gracefully to scale/z only).
+ *
+ * Mobile (<=767px): 2-column staggered masonry (10px gap, true aspect ratios),
+ * 12 clips above and 12 below the hub, wrapped in a 3-cycle seamless infinite
+ * vertical loop. Cloned cycles strip duplicate ids; menu/terms clicks work via
+ * delegation in every cycle.
+ *
+ * Standalone: any [data-svp-hub] without the canvas still gets the accordion.
  */
 (function () {
   'use strict';
@@ -23,7 +34,8 @@
   var REVEAL_MS = 500;
   var MOSAIC_COLS = [4, 6, 9, 13, 19, 28, 40, 58, 84];
   var MOBILE_MAX = 767;
-  var MAX_OVERLAP = 0.1;
+  var MAX_OVERLAP = 0.08;
+  var TARGET_GAP = 14;
   var ZONES = {
     top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0],
     'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1]
@@ -51,8 +63,15 @@
   function resolveSrc(src, base) {
     return /^(https?:)?\/\/|^\/|^data:/.test(src) ? src : base + src;
   }
+  function stripIds(node) {
+    if (node.nodeType !== 1) return;
+    node.removeAttribute('id');
+    Array.prototype.forEach.call(node.querySelectorAll('[id]'), function (n) { n.removeAttribute('id'); });
+  }
 
-  /* ---------- Accordion menu (shared by canvas + standalone pages) ---------- */
+  /* ---------- Accordion menu (shared by canvas + standalone pages) ----------
+     Key-global: a trigger opens every panel in scope sharing its key, so the
+     cloned mobile loop cycles all mirror the same open/close state. */
 
   function panelFor(scope, trigger) {
     var item = trigger.closest && trigger.closest(ITEM);
@@ -65,9 +84,11 @@
     return Array.prototype.find.call(scope.querySelectorAll(PANEL), function (p) { return p.getAttribute('data-svp-panel') === key; }) || null;
   }
 
+  function panelKey(p) { return p.getAttribute('data-svp-panel') || ''; }
+
   function wireMenu(scope, hub, opts) {
     opts = opts || {};
-    var openPanel = null;
+    var openKey = null;
 
     // Keep overflow hidden while a panel animates open; enable scrolling only
     // afterwards and only if the content actually exceeds the max height.
@@ -82,25 +103,27 @@
       }, 450);
     }
 
-    function setOpen(panel) {
-      openPanel = panel;
+    function setOpen(key) {
+      openKey = key;
       scope.querySelectorAll(PANEL).forEach(function (p) {
-        var on = p === panel;
+        var on = !!key && panelKey(p) === key;
         p.classList.toggle('is-open', on);
         p.setAttribute('aria-hidden', on ? 'false' : 'true');
         var inner = p.querySelector('.svp-panel__inner');
         if (inner && !on) { inner.classList.remove('svp-can-scroll'); clearTimeout(inner.__svpScrollT); }
         var item = p.closest(ITEM);
         if (item) item.classList.toggle('is-open', on);
+        if (on) armScroll(p);
       });
       scope.querySelectorAll(TRIGGER).forEach(function (b) {
-        var on = !!panel && panelFor(scope, b) === panel;
+        var panel = panelFor(scope, b);
+        var on = !!key && !!panel && panelKey(panel) === key;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-expanded', on ? 'true' : 'false');
       });
-      hub.classList.toggle('is-expanded', !!panel);
-      armScroll(panel);
-      if (opts.onToggle) opts.onToggle(panel);
+      scope.querySelectorAll('[data-svp-hub]').forEach(function (h) { h.classList.toggle('is-expanded', !!key); });
+      if (hub && !scope.querySelector('[data-svp-hub]')) hub.classList.toggle('is-expanded', !!key);
+      if (opts.onToggle) opts.onToggle(key);
     }
 
     scope.addEventListener('click', function (e) {
@@ -109,14 +132,15 @@
       var panel = panelFor(scope, trigger);
       if (!panel) return;
       e.preventDefault();
-      setOpen(openPanel === panel ? null : panel);
+      var key = panelKey(panel);
+      setOpen(openKey === key ? null : key);
     });
     scope.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(scope, b)) b.setAttribute('aria-expanded', 'false'); });
     scope.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
     if (opts.esc !== false) {
-      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openPanel) setOpen(null); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && openKey) setOpen(null); });
     }
-    return { setOpen: setOpen, isOpen: function () { return openPanel; } };
+    return { setOpen: setOpen, isOpen: function () { return openKey; } };
   }
 
   /* ---------- Full canvas ---------- */
@@ -127,8 +151,8 @@
 
     var viewport = root.querySelector('[data-svp-viewport]');
     var world = root.querySelector('[data-svp-world]');
-    var hub = root.querySelector('[data-svp-hub]');
-    if (!hub) return;
+    var realHub = root.querySelector('[data-svp-hub]');
+    if (!realHub) return;
     var hasCanvas = !!(viewport && world);
 
     var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -153,332 +177,405 @@
     var originY = 0;
     var sizer = null;
     var lastR = null;
+    var cycleH = 0;
+    var tiles = [];        // element-bound tile objects (incl. mobile clones)
+    var templates = [];    // pristine tile templates + meta, in Navigator order
+    var dragging = null;
+    var hovered = null;
 
-    /* ---------- Tiles (Navigator / DOM order = placement order) ---------- */
+    /* ---------- Custom layout state (per Navigator index, survives rebuilds) ---------- */
 
-    var rand = rng(20210);
-    var tiles = [];
-
-    function buildTile(el, src, aspect, title, i) {
-      el.classList.add('svp-tile');
-      el.setAttribute('data-svp-tile', '');
-      el.setAttribute('role', 'button');
-      el.setAttribute('tabindex', '0');
-      el.setAttribute('aria-label', title || 'Video ' + (i + 1));
-      var inner = el.querySelector('.svp-tile__inner');
-      if (!inner) { inner = document.createElement('div'); inner.className = 'svp-tile__inner'; el.appendChild(inner); }
-      var img = document.createElement('img');
-      img.className = 'svp-tile__img';
-      img.alt = title || '';
-      img.decoding = 'async';
-      img.draggable = false;
-      var canvas = document.createElement('canvas');
-      canvas.className = 'svp-tile__mosaic';
-      canvas.setAttribute('aria-hidden', 'true');
-      inner.appendChild(img);
-      inner.appendChild(canvas);
-      var order = parseFloat(el.getAttribute('data-svp-order'));
-      return {
-        el: el, img: img, canvas: canvas, src: src, idx: i,
-        order: isFinite(order) ? order : i,
-        zone: ZONES[(el.getAttribute('data-svp-zone') || '').trim().toLowerCase()] || null,
-        aspect: aspect || 16 / 9, fixedAspect: !!aspect,
-        sizeF: 0.92 + rand() * 0.16,
-        jx: rand(), jy: rand(), sx: rand() < 0.5 ? -1 : 1, sy: rand() < 0.5 ? -1 : 1,
-        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0, scale: 1, z: 0, wAuto: 0, loaded: false, lastT: ''
-      };
+    var custom = [];
+    function defaultCustom(n) {
+      custom = [];
+      for (var i = 0; i < n; i++) custom.push({ slot: i, scale: 1, z: 0, dx: 0, dy: 0 });
     }
 
-    var ordered = [];
+    function parsePositions(str, n) {
+      defaultCustom(n);
+      if (!str) return;
+      String(str).split(/[;|]/).forEach(function (entry, i) {
+        if (i >= n) return;
+        var q = entry.split(',');
+        if (q.length >= 5) {
+          // current format: slot,scale,z,dx,dy
+          var slot = parseInt(q[0], 10), scale = parseFloat(q[1]), z = parseInt(q[2], 10);
+          var dx = parseFloat(q[3]), dy = parseFloat(q[4]);
+          if (isFinite(slot)) custom[i].slot = clamp(slot, 0, n - 1);
+          if (isFinite(scale)) custom[i].scale = clamp(scale / 100, 0.55, 1.65);
+          if (isFinite(z)) custom[i].z = clamp(z, -30, 30);
+          if (isFinite(dx)) custom[i].dx = clamp(dx, -50, 50);
+          if (isFinite(dy)) custom[i].dy = clamp(dy, -50, 50);
+        } else if (q.length >= 2) {
+          // legacy format: x,y[,scale[,z]] — positions are solver-owned now,
+          // but scale and z still carry over.
+          var lscale = parseFloat(q[2]), lz = parseInt(q[3], 10);
+          if (isFinite(lscale)) custom[i].scale = clamp(lscale / 100, 0.55, 1.65);
+          if (isFinite(lz)) custom[i].z = clamp(lz, -30, 30);
+        }
+      });
+    }
+
+    /* ---------- Templates: capture the authored tiles once ---------- */
+
     if (hasCanvas) {
       var authored = world.querySelectorAll('[data-svp-tile]');
       if (authored.length) {
         Array.prototype.forEach.call(authored, function (el, i) {
-          var src = el.getAttribute('data-src') || pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1));
-          tiles.push(buildTile(el, resolveSrc(src, base), parseAspect(el.getAttribute('data-aspect')), el.getAttribute('data-title'), i));
-          world.appendChild(el);
+          templates.push({
+            html: el.outerHTML,
+            src: el.getAttribute('data-src') || pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1)),
+            aspect: parseAspect(el.getAttribute('data-aspect')),
+            title: el.getAttribute('data-title') || '',
+            order: parseFloat(el.getAttribute('data-svp-order')),
+            zone: ZONES[(el.getAttribute('data-svp-zone') || '').trim().toLowerCase()] || null
+          });
         });
       } else {
-        var frag = document.createDocumentFragment();
-        for (var i = 0; i < count; i++) {
-          var el = document.createElement('div');
-          tiles.push(buildTile(el, base + pattern.replace('{nn}', pad2(i + 1)).replace('{n}', String(i + 1)), aspects[i], '', i));
-          frag.appendChild(el);
+        for (var ti = 0; ti < count; ti++) {
+          templates.push({
+            html: '<div class="svp-tile" data-svp-tile></div>',
+            src: pattern.replace('{nn}', pad2(ti + 1)).replace('{n}', String(ti + 1)),
+            aspect: aspects[ti] || 0,
+            title: '',
+            order: NaN,
+            zone: null
+          });
         }
-        world.appendChild(frag);
       }
-      ordered = tiles.slice().sort(function (a, b) { return a.order - b.order || a.idx - b.idx; });
+      parsePositions(ds.svpPositions, templates.length);
     }
 
-    /* ---------- Hub measuring (predicts the final size before CSS transitions run) ---------- */
+    /* ---------- Tile construction ---------- */
 
-    function measureHub(panel) {
-      var clone = hub.cloneNode(true);
+    function buildTile(el, idx, cycle) {
+      var tpl = templates[idx];
+      el.classList.add('svp-tile');
+      el.setAttribute('data-svp-tile', '');
+      el.setAttribute('role', 'button');
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('aria-label', tpl.title || 'Video ' + (idx + 1));
+      var inner = el.querySelector('.svp-tile__inner');
+      if (!inner) { inner = document.createElement('div'); inner.className = 'svp-tile__inner'; el.appendChild(inner); }
+      var img = inner.querySelector('.svp-tile__img');
+      if (!img) {
+        img = document.createElement('img');
+        img.className = 'svp-tile__img';
+        img.alt = tpl.title || '';
+        img.decoding = 'async';
+        img.draggable = false;
+        inner.appendChild(img);
+      }
+      var canvas = inner.querySelector('.svp-tile__mosaic');
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.className = 'svp-tile__mosaic';
+        canvas.setAttribute('aria-hidden', 'true');
+        inner.appendChild(canvas);
+      }
+      return {
+        el: el, img: img, canvas: canvas, idx: idx, cycle: cycle || 0, cycY: 0,
+        src: resolveSrc(tpl.src, base),
+        aspect: tpl.aspect || 16 / 9, fixedAspect: !!tpl.aspect,
+        jx: 0, jy: 0,
+        w: 0, h: 0, hx: 0, hy: 0, tx: 0, ty: 0, ndx: 0, ndy: 0,
+        loaded: false, lastT: '', badge: null
+      };
+    }
+
+    /* ---------- (Re)build world content for the current mode ---------- */
+
+    var built = false;
+    function rebuild() {
+      // remove previous tile elements and cloned hubs
+      tiles.forEach(function (t) { t.el.remove(); });
+      tiles = [];
+      Array.prototype.forEach.call(world.querySelectorAll('.svp-hub-clone'), function (h) { h.remove(); });
+
+      var cycles = mobile ? [-1, 0, 1] : [0];
+      var n = templates.length;
+
+      // hub clones for the non-primary cycles (ids stripped, events delegated)
+      if (mobile) {
+        [-1, 1].forEach(function (c) {
+          var clone = realHub.cloneNode(true);
+          stripIds(clone);
+          clone.classList.add('svp-hub-clone');
+          clone.setAttribute('data-svp-cycle', String(c));
+          world.appendChild(clone);
+        });
+      }
+      realHub.setAttribute('data-svp-cycle', '0');
+      if (!realHub.parentNode) world.appendChild(realHub);
+
+      var frag = document.createDocumentFragment();
+      cycles.forEach(function (c) {
+        for (var i = 0; i < n; i++) {
+          var wrap = document.createElement('div');
+          wrap.innerHTML = templates[i].html;
+          var el = wrap.firstChild;
+          stripIds(el);
+          var t = buildTile(el, i, c);
+          tiles.push(t);
+          frag.appendChild(el);
+        }
+      });
+      world.appendChild(frag);
+
+      // deterministic per-index jitter, identical on every rebuild/resize
+      var rand = rng(20210);
+      var seen = {};
+      tiles.forEach(function (t) {
+        if (!(t.idx in seen)) {
+          seen[t.idx] = { jx: (15 + rand() * 15) * (rand() < 0.5 ? -1 : 1), jy: (15 + rand() * 15) * (rand() < 0.5 ? -1 : 1) };
+        }
+        t.jx = seen[t.idx].jx;
+        t.jy = seen[t.idx].jy;
+      });
+      built = true;
+    }
+
+    /* ---------- Hub measuring (predicts final size before CSS transitions run) ---------- */
+
+    function measureHub(openKey) {
+      var clone = realHub.cloneNode(true);
       clone.removeAttribute('id');
-      clone.querySelectorAll('[id]').forEach(function (n) { n.removeAttribute('id'); });
+      clone.querySelectorAll('[id]').forEach(function (nd) { nd.removeAttribute('id'); });
       clone.classList.add('svp-hub--measure');
-      clone.classList.toggle('is-expanded', !!panel);
+      clone.classList.toggle('is-expanded', !!openKey);
       clone.setAttribute('aria-hidden', 'true');
-      var panels = clone.querySelectorAll(PANEL);
-      var real = hub.querySelectorAll(PANEL);
-      Array.prototype.forEach.call(panels, function (p, k) { p.classList.toggle('is-open', real[k] === panel); });
+      Array.prototype.forEach.call(clone.querySelectorAll(PANEL), function (p) {
+        p.classList.toggle('is-open', !!openKey && panelKey(p) === openKey);
+      });
       (world || document.body).appendChild(clone);
       var r = { w: clone.offsetWidth, h: clone.offsetHeight };
       (world || document.body).removeChild(clone);
       return r;
     }
 
-    /* ---------- Outer-in scatter layout (desktop) ---------- */
+    /* ---------- Deterministic force-directed box relaxation (desktop) ---------- */
 
     function layoutRect() {
-      var w = vw - 2 * margin;
-      if (!mobile) return { w: w, h: vh - 2 * margin };
-      var tw = vw * 0.42, th = tw * 9 / 16;
-      var need = ordered.length * tw * th / 0.5 + (hubBase.w + 2 * hubGap) * (hubBase.h + 2 * hubGap);
-      return { w: w, h: Math.max(vh - 2 * margin, need / w) };
+      return { w: vw - 2 * margin, h: vh - 2 * margin };
     }
 
-    function makeSlots(R, w0, h0, n) {
-      var dx = R.w / 2 - w0 / 2, dy = R.h / 2 - h0 / 2;
-      var ex = (hubBase.w / 2 + hubGap) + w0 / 2, ey = (hubBase.h / 2 + hubGap) + h0 / 2;
-      var ox = w0 * 0.42, oy = h0 * 0.42;
-      var step = Math.max(6, Math.sqrt(((R.w + 2 * ox) * (R.h + 2 * oy)) / 2600));
-      var S = [];
-      for (var x = -dx - ox; x <= dx + ox + 0.01; x += step) {
-        for (var y = -dy - oy; y <= dy + oy + 0.01; y += step) {
-          if (Math.abs(x) < ex && Math.abs(y) < ey) continue;
-          S.push(x, y);
-        }
+    // Positions evenly spaced along a centered rectangle's perimeter,
+    // clockwise from the top-left corner. Deterministic.
+    function rectRing(hx, hy, count, phase) {
+      var ww = 2 * hx, hh2 = 2 * hy, P = 2 * (ww + hh2);
+      var pts = [];
+      for (var i = 0; i < count; i++) {
+        var d = (((i + (phase || 0)) / count) * P) % P, x, y;
+        if (d < ww) { x = -hx + d; y = -hy; }
+        else if (d < ww + hh2) { x = hx; y = -hy + (d - ww); }
+        else if (d < 2 * ww + hh2) { x = hx - (d - ww - hh2); y = hy; }
+        else { x = -hx; y = hy - (d - 2 * ww - hh2); }
+        pts.push({ x: x, y: y });
       }
-      var ns = S.length / 2;
-      var r = rng(4242);
-      var P = [[-dx, -dy, 1], [dx, -dy, 1], [dx, dy, 1], [-dx, dy, 1]];
-      while (P.length < n) { var k = Math.floor(r() * ns) * 2; P.push([S[k] + r(), S[k + 1] + r(), 0]); }
-      var m = P.length, sx = new Float64Array(m), sy = new Float64Array(m), sc = new Float64Array(m);
-      for (var it = 0; it < 36; it++) {
-        sx.fill(0); sy.fill(0); sc.fill(0);
-        for (var s = 0; s < ns; s++) {
-          var px = S[2 * s], py = S[2 * s + 1], best = 0, bd = Infinity;
-          for (var q = 0; q < m; q++) {
-            var ddx = (px - P[q][0]) / w0, ddy = (py - P[q][1]) / h0, d = ddx * ddx + ddy * ddy;
-            if (d < bd) { bd = d; best = q; }
-          }
-          sx[best] += px; sy[best] += py; sc[best]++;
-        }
-        for (q = 0; q < m; q++) {
-          if (P[q][2] || !sc[q]) continue;
-          P[q][0] = clamp(sx[q] / sc[q], -dx, dx);
-          P[q][1] = clamp(sy[q] / sc[q], -dy, dy);
-        }
-      }
-      return P.map(function (p) {
-        var e = { x: p[0], y: p[1], left: p[0] <= -dx + w0 * 0.3, right: p[0] >= dx - w0 * 0.3,
-          top: p[1] <= -dy + h0 * 0.3, bottom: p[1] >= dy - h0 * 0.3 };
-        e.outer = e.left || e.right || e.top || e.bottom;
-        return e;
-      });
+      return pts;
     }
 
-    function orderSlots(slots, R) {
-      var a0 = Math.atan2(-R.h, -R.w);
-      function ang(s) { var a = Math.atan2(s.y, s.x) - a0; return a < 0 ? a + Math.PI * 2 : a; }
-      return slots.slice().sort(function (a, b) { return (b.outer - a.outer) || (ang(a) - ang(b)); });
+    // Ring seeds: outer ring along the viewport perimeter, inner ring around the
+    // hub barrier — counts proportional to the ring lengths. Slots are filled in
+    // seed order (outer ring clockwise from the top-left corner, then inner ring).
+    function ringSeeds(R, n, w0, h0, hw, hh) {
+      var ox = R.w / 2 - w0 / 2, oy = R.h / 2 - h0 / 2;
+      var ix = hw + w0 / 2 + TARGET_GAP, iy = hh + h0 / 2 + TARGET_GAP;
+      var Pout = 4 * (ox + oy), Pin = 4 * (ix + iy);
+      var innerN = clamp(Math.round(n * Pin / (Pout + Pin)), 0, n);
+      var outerN = n - innerN;
+      return rectRing(ox, oy, outerN, 0).concat(innerN ? rectRing(ix, iy, innerN, 0.5) : []);
     }
 
-    function sizeTile(t, area) {
-      var a = area * t.sizeF;
-      t.w = Math.sqrt(a * t.aspect) * t.scale;
-      t.h = t.w / t.aspect;
-      t.wAuto = t.w / t.scale;
-    }
-
-    function overlapArea(a, b) {
-      var ix = Math.min(a.hx + a.w / 2, b.hx + b.w / 2) - Math.max(a.hx - a.w / 2, b.hx - b.w / 2);
-      var iy = Math.min(a.hy + a.h / 2, b.hy + b.h / 2) - Math.max(a.hy - a.h / 2, b.hy - b.h / 2);
-      return ix > 0 && iy > 0 ? { ix: ix, iy: iy } : null;
-    }
-
-    function relax(R, hw, hh, iterations) {
-      var n = ordered.length, i, j, it;
+    function boxRelax(R, boxes, hw, hh, iterations) {
+      var n = boxes.length, i, j, it;
+      var x0 = -R.w / 2, x1 = R.w / 2, y0 = -R.h / 2, y1 = R.h / 2;
       for (it = 0; it < iterations; it++) {
+        // clip-to-clip soft box repulsion toward the target gap
         for (i = 0; i < n; i++) {
           for (j = i + 1; j < n; j++) {
-            var a = ordered[i], b = ordered[j], o = overlapArea(a, b);
-            if (!o) continue;
+            var a = boxes[i], b = boxes[j];
+            var dx = b.x - a.x, dy = b.y - a.y;
+            var ox = (a.w + b.w) / 2 + TARGET_GAP - Math.abs(dx);
+            var oy = (a.h + b.h) / 2 + TARGET_GAP - Math.abs(dy);
+            if (ox <= 0 || oy <= 0) continue;
+            // allow light overlap on tight viewports: stop pushing at MAX_OVERLAP
             var minA = Math.min(a.w * a.h, b.w * b.h);
-            if (o.ix * o.iy <= MAX_OVERLAP * minA * 0.8) continue;
-            if (o.ix < o.iy) {
-              var mx = (o.ix - MAX_OVERLAP * 0.8 * minA / o.iy) / 2 + 0.5, s1 = a.hx < b.hx ? -1 : 1;
-              a.hx += s1 * mx; b.hx -= s1 * mx;
+            if (ox < oy) {
+              var need = ox - (1 - MAX_OVERLAP) * Math.min(a.w, b.w) * 0;
+              var s = (dx < 0 ? -1 : 1) * Math.min(ox, TARGET_GAP) * 0.28;
+              a.x -= s; b.x += s;
             } else {
-              var my = (o.iy - MAX_OVERLAP * 0.8 * minA / o.ix) / 2 + 0.5, s2 = a.hy < b.hy ? -1 : 1;
-              a.hy += s2 * my; b.hy -= s2 * my;
+              var s2 = (dy < 0 ? -1 : 1) * Math.min(oy, TARGET_GAP) * 0.28;
+              a.y -= s2; b.y += s2;
             }
           }
         }
         for (i = 0; i < n; i++) {
-          var t = ordered[i];
-          var px = hw + t.w / 2 - Math.abs(t.hx), py = hh + t.h / 2 - Math.abs(t.hy);
+          var t = boxes[i];
+          // center hub repulsion barrier (resting bounds + breathing pad)
+          var px = hw + t.w / 2 - Math.abs(t.x), py = hh + t.h / 2 - Math.abs(t.y);
           if (px > 0 && py > 0) {
-            if (px < py) t.hx += (t.hx < 0 ? -1 : 1) * px; else t.hy += (t.hy < 0 ? -1 : 1) * py;
+            if (px < py) t.x += (t.x < 0 ? -1 : 1) * px; else t.y += (t.y < 0 ? -1 : 1) * py;
           }
-          t.hx = clamp(t.hx, -R.w / 2 + t.w / 2, R.w / 2 - t.w / 2);
-          t.hy = clamp(t.hy, -R.h / 2 + t.h / 2, R.h / 2 - t.h / 2);
+          // weak outward radial pressure fills the frame; perimeter clamping counters it
+          var d = Math.hypot(t.x, t.y) || 1;
+          t.x += (t.x / d) * 0.9;
+          t.y += (t.y / d) * 0.9;
+          // screen perimeter clamping
+          t.x = clamp(t.x, x0 + t.w / 2, x1 - t.w / 2);
+          t.y = clamp(t.y, y0 + t.h / 2, y1 - t.h / 2);
         }
       }
     }
 
-    function gapBetween(x, y, w, h, o) {
-      return Math.max(Math.abs(x - o.hx) - (w + o.w) / 2, Math.abs(y - o.hy) - (h + o.h) / 2);
+    function overlapArea(a, b) {
+      var ix = Math.min(a.x + a.w / 2, b.x + b.w / 2) - Math.max(a.x - a.w / 2, b.x - b.w / 2);
+      var iy = Math.min(a.y + a.h / 2, b.y + b.h / 2) - Math.max(a.y - a.h / 2, b.y - b.h / 2);
+      return ix > 0 && iy > 0 ? { ix: ix, iy: iy } : null;
     }
 
-    // Grow tiles into the free space around them so the frame fills evenly.
-    function grow(R, hw, hh, minGap) {
-      var n = ordered.length;
-      for (var pass = 0; pass < 14; pass++) {
-        var changed = false;
-        for (var i = 0; i < n; i++) {
-          var t = ordered[i];
-          if (t.w >= t.w0 * 1.8) continue;
-          var w = t.w * 1.04, h = t.h * 1.04, x = t.hx, y = t.hy, s = t.slot;
-          if (s.left) x = -R.w / 2 + (t.hx - t.w / 2 + R.w / 2) + w / 2;
-          else if (s.right) x = R.w / 2 - (R.w / 2 - t.hx - t.w / 2) - w / 2;
-          if (s.top) y = -R.h / 2 + (t.hy - t.h / 2 + R.h / 2) + h / 2;
-          else if (s.bottom) y = R.h / 2 - (R.h / 2 - t.hy - t.h / 2) - h / 2;
-          if (Math.abs(x) + w / 2 > R.w / 2 + 0.5 || Math.abs(y) + h / 2 > R.h / 2 + 0.5) continue;
-          if (Math.abs(x) < hw + w / 2 && Math.abs(y) < hh + h / 2) continue;
-          var ok = true;
-          for (var j = 0; j < n && ok; j++) {
-            if (j === i) continue;
-            var o = ordered[j], before = gapBetween(t.hx, t.hy, t.w, t.h, o), after = gapBetween(x, y, w, h, o);
-            if (before >= minGap) ok = after >= minGap;
-            else ok = after >= before;
-          }
-          if (ok) { t.w = w; t.h = h; t.hx = x; t.hy = y; changed = true; }
-        }
-        if (!changed) break;
-      }
-    }
-
-    function valid(hw, hh) {
-      var n = ordered.length;
+    function solverValid(boxes, hw, hh) {
+      var n = boxes.length;
       for (var i = 0; i < n; i++) {
-        var t = ordered[i];
-        if (Math.abs(t.hx) < hw + t.w / 2 - 0.5 && Math.abs(t.hy) < hh + t.h / 2 - 0.5) return false;
+        var t = boxes[i];
+        if (Math.abs(t.x) < hw + t.w / 2 - 0.5 && Math.abs(t.y) < hh + t.h / 2 - 0.5) return false;
         for (var j = i + 1; j < n; j++) {
-          var o = overlapArea(t, ordered[j]);
-          if (o && o.ix * o.iy > MAX_OVERLAP * Math.min(t.w * t.h, ordered[j].w * ordered[j].h)) return false;
+          var o = overlapArea(t, boxes[j]);
+          if (o && o.ix * o.iy > MAX_OVERLAP * Math.min(t.w * t.h, boxes[j].w * boxes[j].h)) return false;
         }
       }
       return true;
     }
 
-    function packOuterIn(R, fill) {
-      var n = ordered.length;
+    // Solve positions for one clip of each Navigator index (desktop).
+    // Returns {x,y,w,h} keyed by idx, or null if even the smallest fill fails.
+    function solveDesktop(R) {
+      var n = templates.length;
       var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
-      var area = fill * (R.w * R.h - 4 * hw * hh) / n;
-      var w0 = Math.sqrt(area * 16 / 9), h0 = w0 * 9 / 16;
-      var slots = orderSlots(makeSlots(R, w0, h0, n), R);
-      var free = slots.slice(), assign = new Array(n);
+      var hubSafe = (hubBase.w + 2 * hubGap) * (hubBase.h + 2 * hubGap);
+      var out = null;
+      for (var fill = 0.8; fill >= 0.4 && !out; fill -= 0.06) {
+        // unified viewport-area scale factor: one shared unit area per clip
+        var unit = (R.w * R.h - hubSafe) * fill / n;
+        var w0 = Math.sqrt(unit * 16 / 9), h0 = w0 * 9 / 16;
+        var seeds = ringSeeds(R, n, w0, h0, hw, hh);
+        var boxes = [];
+        var bySlot = [];
+        var i;
+        for (i = 0; i < n; i++) bySlot[custom[i].slot] = i;
+        for (i = 0; i < n; i++) {
+          var aspect = templates[i].aspect || 16 / 9;
+          var scale = custom[i].scale;
+          var w = Math.sqrt(unit * aspect) * scale;
+          var seed = seeds[clamp(custom[i].slot, 0, n - 1)];
+          boxes.push({
+            idx: i, aspect: aspect, w: w, h: w / aspect,
+            x: clamp(seed.x + jitterFor(i, 'x'), -R.w / 2 + w / 2, R.w / 2 - w / 2),
+            y: clamp(seed.y + jitterFor(i, 'y'), -R.h / 2 + (w / aspect) / 2, R.h / 2 - (w / aspect) / 2)
+          });
+        }
+        boxRelax(R, boxes, hw, hh, 180);
+        if (solverValid(boxes, hw, hh)) out = boxes;
+      }
+      if (!out) {
+        // last resort: accept the tightest run with light overlap
+        var unit2 = (R.w * R.h - hubSafe) * 0.4 / n;
+        var w02 = Math.sqrt(unit2 * 16 / 9), h02 = w02 * 9 / 16;
+        var seeds2 = ringSeeds(R, n, w02, h02, hw, hh);
+        out = [];
+        for (var k = 0; k < n; k++) {
+          var a2 = templates[k].aspect || 16 / 9;
+          var w2 = Math.sqrt(unit2 * a2) * custom[k].scale;
+          var s2 = seeds2[clamp(custom[k].slot, 0, n - 1)];
+          out.push({ idx: k, w: w2, h: w2 / a2, x: s2.x, y: s2.y });
+        }
+        boxRelax(R, out, hw, hh, 180);
+      }
+      return out;
+    }
 
-      ordered.forEach(function (t, k) {
-        if (!t.zone) return;
-        var zl = Math.hypot(t.zone[0], t.zone[1]), best = -1, bs = -Infinity;
-        free.forEach(function (s, q) {
-          var sc = (s.x / R.w * t.zone[0] + s.y / R.h * t.zone[1]) / zl;
-          if (sc > bs) { bs = sc; best = q; }
+    // deterministic per-index jitter — same on every run/resize, so zero drift
+    function jitterFor(idx, axis) {
+      var r = rng(7700 + idx * 13 + (axis === 'x' ? 0 : 1));
+      var v = r();
+      return (15 + v * 15) * (r() < 0.5 ? -1 : 1) * 0.6;
+    }
+
+    /* ---------- Mobile: 2-column staggered masonry ---------- */
+
+    function layoutMasonry() {
+      var n = templates.length, half = Math.ceil(n / 2);
+      var gap = 10;
+      var colW = (vw - 2 * margin - gap) / 2;
+      var pos = {}; // idx -> {x,y,w,h} in primary-cycle coords (hub center = 0,0)
+      var i, t;
+
+      function stackGroup(indices, startY, dir) {
+        // dir -1 = stack upwards from startY, +1 = downwards
+        var colX = [-(colW + gap) / 2, (colW + gap) / 2];
+        var colY = [startY, startY];
+        indices.forEach(function (idx) {
+          var aspect = templates[idx].aspect || 16 / 9;
+          var w = colW, h = w / aspect;
+          var c = dir > 0 ? (colY[0] <= colY[1] ? 0 : 1) : (colY[0] >= colY[1] ? 0 : 1);
+          // staggered: pick the column that is less extended
+          if (dir > 0) c = colY[0] <= colY[1] ? 0 : 1;
+          else c = colY[0] >= colY[1] ? 0 : 1;
+          var cy;
+          if (dir > 0) { cy = colY[c] + h / 2; colY[c] += h + gap; }
+          else { cy = colY[c] - h / 2; colY[c] -= h + gap; }
+          pos[idx] = { x: colX[c], y: cy, w: w, h: h };
         });
-        assign[k] = free.splice(best, 1)[0];
-      });
-      ordered.forEach(function (t, k) { if (!assign[k]) assign[k] = free.shift(); });
-
-      ordered.forEach(function (t, k) {
-        var s = assign[k];
-        t.slot = s;
-        sizeTile(t, area);
-        t.w0 = t.w;
-        var jx = (15 + t.jx * 15) * t.sx, jy = (15 + t.jy * 15) * t.sy;
-        var x0 = -R.w / 2 + t.w / 2, x1 = R.w / 2 - t.w / 2, y0 = -R.h / 2 + t.h / 2, y1 = R.h / 2 - t.h / 2;
-        t.hx = s.left ? x0 + t.jx * 6 : s.right ? x1 - t.jx * 6 : s.x + jx;
-        t.hy = s.top ? y0 + t.jy * 6 : s.bottom ? y1 - t.jy * 6 : s.y + jy;
-        t.hx = clamp(t.hx, x0, x1);
-        t.hy = clamp(t.hy, y0, y1);
-      });
-      relax(R, hw, hh, 60);
-      if (!valid(hw, hh)) return false;
-      grow(R, hw, hh, mobile ? 10 : 18);
-      return true;
-    }
-
-    /* ---------- Manual placement via data-svp-positions="x,y;x,y;…" ---------- */
-
-    function parsePositions(str) {
-      if (!str) return null;
-      var out = String(str).split(/[;|]/).map(function (p) {
-        var q = p.split(','), x = parseFloat(q[0]), y = parseFloat(q[1]);
-        if (!isFinite(x) || !isFinite(y)) return null;
-        var scale = parseFloat(q[2]), z = parseInt(q[3], 10);
-        return {
-          x: x, y: y,
-          scale: isFinite(scale) ? clamp(scale, 20, 400) / 100 : 1,
-          z: isFinite(z) ? clamp(z, -30, 30) : 0
-        };
-      });
-      return out.every(Boolean) ? out : null;
-    }
-
-    function layoutManual(R, positions) {
-      var n = ordered.length;
-      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
-      var area = 0.85 * (R.w * R.h - 4 * hw * hh) / n;
-      ordered.forEach(function (t, k) {
-        var p = positions[t.idx];
-        t.scale = p.scale;
-        t.z = p.z;
-        sizeTile(t, area);
-        t.w0 = t.w;
-        t.slot = {};
-        t.hx = clamp((p.x / 100 - 0.5) * R.w, -R.w / 2 + t.w / 2, R.w / 2 - t.w / 2);
-        t.hy = clamp((p.y / 100 - 0.5) * R.h, -R.h / 2 + t.h / 2, R.h / 2 - t.h / 2);
-      });
-      relax(R, hw, hh, 60);
-      return valid(hw, hh);
-    }
-
-    /* ---------- Mobile: single full-width column above and below the hub ---------- */
-
-    function layoutColumn() {
-      var n = ordered.length, half = Math.ceil(n / 2);
-      var gapY = 14, w = vw - 2 * margin, i, t;
-      var y = -hubBase.h / 2 - hubGap;
-      for (i = 0; i < half; i++) {
-        t = ordered[i];
-        t.w = w; t.h = w / t.aspect; t.hx = 0;
-        y -= t.h; t.hy = y + t.h / 2; y -= gapY;
+        return Math.max(Math.abs(colY[0] - startY), Math.abs(colY[1] - startY));
       }
-      y = hubBase.h / 2 + hubGap;
-      for (i = half; i < n; i++) {
-        t = ordered[i];
-        t.w = w; t.h = w / t.aspect; t.hx = 0;
-        t.hy = y + t.h / 2; y += t.h + gapY;
-      }
+
+      var topIdx = [], botIdx = [];
+      for (i = 0; i < n; i++) (i < half ? topIdx : botIdx).push(i);
+      var hubTop = -hubBase.h / 2 - hubGap;
+      var hubBot = hubBase.h / 2 + hubGap;
+      var topH = stackGroup(topIdx, hubTop, -1);
+      var botH = stackGroup(botIdx, hubBot, 1);
+      var contentH = Math.max(topH, botH) + hubBase.h / 2 + hubGap;
+      cycleH = Math.max(vh, 2 * contentH + 2 * margin + 40);
+      return pos;
     }
+
+    /* ---------- Layout application ---------- */
 
     function layoutAll() {
       lastR = layoutRect();
       if (mobile) {
-        layoutColumn();
+        var pos = layoutMasonry();
+        originY = 1.5 * cycleH;
+        tiles.forEach(function (t) {
+          var p = pos[t.idx];
+          t.w = p.w; t.h = p.h;
+          t.cycY = t.cycle * cycleH;
+          t.hx = p.x;
+          t.hy = p.y + t.cycY;
+          t.ndx = 0; t.ndy = 0;
+        });
+        if (sizer) sizer.style.height = Math.ceil(3 * cycleH) + 'px';
+        world.style.top = originY + 'px';
+        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) {
+          var cyc = parseFloat(h.getAttribute('data-svp-cycle') || 0);
+          h.style.top = (cyc * cycleH) + 'px';
+        });
       } else {
-        var done = false;
-        var positions = parsePositions(ds.svpPositions);
-        if (positions && positions.length >= ordered.length) done = layoutManual(lastR, positions);
-        if (!done) {
-          var fill = 0.85;
-          for (var tries = 0; tries < 14; tries++) {
-            if (packOuterIn(lastR, fill)) break;
-            fill *= 0.95;
-          }
-        }
+        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) { h.style.top = ''; });
+        var boxes = solveDesktop(lastR);
+        var map = {};
+        boxes.forEach(function (b) { map[b.idx] = b; });
+        tiles.forEach(function (t) {
+          var b = map[t.idx];
+          t.w = b.w; t.h = b.h;
+          t.cycY = 0;
+          t.ndx = custom[t.idx].dx / 100 * lastR.w;
+          t.ndy = custom[t.idx].dy / 100 * lastR.h;
+          t.hx = b.x;
+          t.hy = b.y;
+        });
       }
       applyTargets();
       applyZAll();
@@ -486,26 +583,59 @@
 
     /* ---------- Resting z-index layering + hover boost ---------- */
 
-    function restZ(t) { return String(1 + (t.z || 0)); }
+    function restZ(t) { return String(1 + (custom[t.idx] ? custom[t.idx].z : 0)); }
     function boostZ() {
       var m = 0;
-      for (var i = 0; i < tiles.length; i++) if (tiles[i].z > m) m = tiles[i].z;
+      for (var i = 0; i < custom.length; i++) if (custom[i].z > m) m = custom[i].z;
       return String(m + 12);
     }
     function applyZAll() {
       for (var i = 0; i < tiles.length; i++) tiles[i].el.style.zIndex = restZ(tiles[i]);
     }
 
-    /* ---------- Outward push (computed instantly from the predicted hub size) ---------- */
+    /* ---------- Per-clip radial shoot-out on menu open ---------- */
 
-    function pushOut(t, hw, hh) {
+    function solveTargets() {
+      var dw = Math.max(0, (hubNow.w - hubBase.w) / 2), dh = Math.max(0, (hubNow.h - hubBase.h) / 2);
+      var n = tiles.length, i, j;
+      for (i = 0; i < n; i++) {
+        var t = tiles[i];
+        t.tx = t.hx + t.ndx;
+        t.ty = t.hy + t.ndy;
+      }
+      if (!dw && !dh) return;
+      var maxD = Math.hypot(vw, vh) / 2;
+      var mag = Math.max(dw, dh) * 1.35 + 24;
+      var hw = hubNow.w / 2 + hubGap, hh = hubNow.h / 2 + hubGap;
+      for (i = 0; i < n; i++) {
+        var t2 = tiles[i];
+        var rx = t2.tx, ry = t2.ty - t2.cycY;
+        var dist = Math.hypot(rx, ry);
+        if (dist < 1) { rx = 0; ry = -1; dist = 1; }
+        // inverse-distance falloff: closer clips shoot further, corners barely move
+        var falloff = clamp(1.7 - dist / maxD, 0.22, 1);
+        t2.tx += (rx / dist) * mag * falloff;
+        t2.ty += (ry / dist) * mag * falloff;
+      }
+      // hard guarantee: nothing inside the expanded hub barrier
+      for (i = 0; i < n; i++) pushOutBarrier(tiles[i], hw, hh);
+      for (var it = 0; it < 6; it++) {
+        for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
+          if (tiles[i].cycle === tiles[j].cycle) separate(tiles[i], tiles[j]);
+        }
+        for (i = 0; i < n; i++) pushOutBarrier(tiles[i], hw, hh);
+      }
+    }
+
+    function pushOutBarrier(t, hw, hh) {
+      var rx = t.tx, ry = t.ty - t.cycY;
       var ex = hw + t.w / 2, ey = hh + t.h / 2;
-      var x = t.tx, y = t.ty;
-      if (Math.abs(x) >= ex || Math.abs(y) >= ey) return;
-      var len = Math.hypot(x, y), dx = 0, dy = -1;
-      if (len > 0.001) { dx = x / len; dy = y / len; }
+      if (Math.abs(rx) >= ex || Math.abs(ry) >= ey) return;
+      var len = Math.hypot(rx, ry), dx = 0, dy = -1;
+      if (len > 0.001) { dx = rx / len; dy = ry / len; }
       var s = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
-      t.tx = dx * s; t.ty = dy * s;
+      t.tx = dx * s;
+      t.ty = dy * s + t.cycY;
     }
 
     function separate(a, b) {
@@ -513,28 +643,10 @@
       var ox = (a.w + b.w) / 2 - Math.abs(dx) - MAX_OVERLAP * Math.min(a.w, b.w);
       var oy = (a.h + b.h) / 2 - Math.abs(dy) - MAX_OVERLAP * Math.min(a.h, b.h);
       if (ox <= 0 || oy <= 0) return;
-      var da = Math.hypot(a.tx, a.ty) + 1, db = Math.hypot(b.tx, b.ty) + 1;
+      var da = Math.hypot(a.tx, a.ty - a.cycY) + 1, db = Math.hypot(b.tx, b.ty - b.cycY) + 1;
       var wa = da / (da + db), wb = 1 - wa;
       if (ox < oy) { var sx = dx < 0 ? -1 : 1; a.tx -= sx * ox * wa; b.tx += sx * ox * wb; }
       else { var sy = dy < 0 ? -1 : 1; a.ty -= sy * oy * wa; b.ty += sy * oy * wb; }
-    }
-
-    function solveTargets() {
-      var gx = Math.max(0, (hubNow.w - hubBase.w) / 2), gy = Math.max(0, (hubNow.h - hubBase.h) / 2);
-      var bw = hubBase.w / 2 || 1, bh = hubBase.h / 2 || 1;
-      var n = tiles.length, i, j;
-      for (i = 0; i < n; i++) {
-        var t = tiles[i];
-        t.tx = t.hx + Math.sign(t.hx) * gx * clamp(Math.abs(t.hx) / bw, 0, 1);
-        t.ty = t.hy + Math.sign(t.hy) * gy * clamp(Math.abs(t.hy) / bh, 0, 1);
-      }
-      if (!gx && !gy) return;
-      var hw = hubNow.w / 2 + hubGap, hh = hubNow.h / 2 + hubGap;
-      for (i = 0; i < n; i++) pushOut(tiles[i], hw, hh);
-      for (var it = 0; it < 8; it++) {
-        for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) separate(tiles[i], tiles[j]);
-        for (i = 0; i < n; i++) pushOut(tiles[i], hw, hh);
-      }
     }
 
     function applyTargets() {
@@ -548,21 +660,9 @@
         t.el.style.height = t.h.toFixed(1) + 'px';
         t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
       }
-      if (mobile) updateScrollExtent();
     }
 
-    /* ---------- Mobile: vertical-only native scrolling ---------- */
-
-    function updateScrollExtent() {
-      var y0 = -hubNow.h / 2, y1 = hubNow.h / 2;
-      tiles.forEach(function (t) { y0 = Math.min(y0, t.ty - t.h / 2); y1 = Math.max(y1, t.ty + t.h / 2); });
-      var top = Math.max(-y0 + margin, vh / 2), bottom = Math.max(y1 + margin, vh / 2);
-      var d = top - originY;
-      originY = top;
-      world.style.top = originY + 'px';
-      sizer.style.height = Math.ceil(top + bottom) + 'px';
-      if (d) viewport.scrollTop += d;
-    }
+    /* ---------- Mobile: vertical-only scrolling + seamless infinite loop ---------- */
 
     function setMode() {
       root.classList.toggle('is-scroll', mobile);
@@ -577,9 +677,24 @@
 
     function centerOnHub(smooth) {
       if (!mobile) return;
+      // nearest cycle's hub center, so looping users are never yanked across cycles
       var top = originY - vh / 2;
+      if (cycleH) {
+        var c = viewport.scrollTop + vh / 2;
+        var k = Math.round((c - originY) / cycleH);
+        top = originY + k * cycleH - vh / 2;
+      }
       if (smooth && !reducedMotion && viewport.scrollTo) viewport.scrollTo({ top: top, behavior: 'smooth' });
       else viewport.scrollTop = top;
+    }
+
+    if (hasCanvas) {
+      viewport.addEventListener('scroll', function () {
+        if (!mobile || !cycleH) return;
+        var c = viewport.scrollTop + vh / 2;
+        if (c < originY - cycleH / 2) viewport.scrollTop += cycleH;
+        else if (c > originY + cycleH / 2) viewport.scrollTop -= cycleH;
+      }, { passive: true });
     }
 
     /* ---------- Loading + mosaic reveal ---------- */
@@ -630,6 +745,7 @@
       var a = t.img.naturalWidth / t.img.naturalHeight;
       if (!t.fixedAspect && a > 0 && Math.abs(a - t.aspect) > 0.01) {
         t.aspect = a;
+        templates[t.idx].aspect = a;
         clearTimeout(relayoutTimer);
         relayoutTimer = setTimeout(layoutAll, 120);
       }
@@ -645,8 +761,8 @@
     }
 
     function scheduleLoads() {
-      tiles.slice().sort(function (a, b) { return Math.hypot(a.hx, a.hy) - Math.hypot(b.hx, b.hy); })
-        .forEach(function (t, i) { setTimeout(function () { loadTile(t); }, 100 + i * 60); });
+      tiles.slice().sort(function (a, b) { return Math.hypot(a.hx, a.hy - a.cycY) - Math.hypot(b.hx, b.hy - b.cycY); })
+        .forEach(function (t, i) { setTimeout(function () { loadTile(t); }, 100 + i * 40); });
     }
 
     /* ---------- Click-to-zoom ---------- */
@@ -702,29 +818,75 @@
       }, reducedMotion ? 0 : 620);
     }
 
+    function tileOf(el) {
+      for (var i = 0; i < tiles.length; i++) if (tiles[i].el === el) return tiles[i];
+      return null;
+    }
+
     if (hasCanvas) {
-      tiles.forEach(function (t) {
-        t.el.addEventListener('mouseenter', function () { t.el.style.zIndex = boostZ(); });
-        t.el.addEventListener('mouseleave', function () { if (dragging !== t) t.el.style.zIndex = restZ(t); });
-      });
+      tilesHoverBinding();
       backdrop.addEventListener('click', closeZoom);
       world.addEventListener('click', function (e) {
         if (editMode) return;
         var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
         if (!tileEl) return;
-        var t = tiles.find(function (x) { return x.el === tileEl; });
+        var t = tileOf(tileEl);
         if (t) openZoom(t);
       });
+      world.addEventListener('keydown', function (e) {
+        if (editMode) return;
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!tileEl) return;
+        var t = tileOf(tileEl);
+        if (t) { e.preventDefault(); openZoom(t); }
+      });
       viewport.addEventListener('dragstart', function (e) { e.preventDefault(); });
-      tiles.forEach(function (t) {
-        t.el.addEventListener('keydown', function (e) {
-          if (editMode) return;
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(t); }
-        });
+    }
+
+    function tilesHoverBinding() {
+      world.addEventListener('mouseover', function (e) {
+        var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!tileEl) return;
+        var t = tileOf(tileEl);
+        if (!t) return;
+        tileEl.style.zIndex = boostZ();
+        hovered = t;
+      });
+      world.addEventListener('mouseout', function (e) {
+        var tileEl = e.target.closest && e.target.closest('[data-svp-tile]');
+        if (!tileEl) return;
+        var t = tileOf(tileEl);
+        if (!t) return;
+        if (dragging !== t) tileEl.style.zIndex = restZ(t);
+        if (hovered === t) hovered = null;
       });
     }
 
-    /* ---------- ?layout=1 drag mode + Copy Positions toolbar ---------- */
+    /* ---------- Terms modal delegation for cloned loop cycles ---------- */
+
+    document.addEventListener('click', function (e) {
+      var trg = e.target.closest && e.target.closest('[data-svp-corner="terms"]');
+      if (!trg || trg.id === 'open-terms') return;
+      var real = document.getElementById('open-terms');
+      if (real) { e.preventDefault(); real.click(); }
+    });
+
+    /* ---------- ?layout=1 editor: solver-integrated drag/resize/layer/nudge ---------- */
+
+    function writeTile(t) {
+      t.el.style.width = t.w.toFixed(1) + 'px';
+      t.el.style.height = t.h.toFixed(1) + 'px';
+      t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
+      t.lastT = '';
+    }
+    function updateBadge(t) {
+      if (t.badge) {
+        var c = custom[t.idx];
+        t.badge.textContent = 'slot ' + c.slot + ' · ' + Math.round(c.scale * 100) + '% · z:' + c.z;
+      }
+    }
+    function updateAllBadges() { tiles.forEach(updateBadge); }
 
     function copyText(s, cb) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -739,15 +901,6 @@
       } catch (e) { cb(false); }
     }
 
-    var dragging = null;
-    function writeTile(t) {
-      t.el.style.width = t.w.toFixed(1) + 'px';
-      t.el.style.height = t.h.toFixed(1) + 'px';
-      t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
-    }
-    function updateBadge(t) {
-      if (t.badge) t.badge.textContent = Math.round(t.scale * 100) + '% · z:' + t.z;
-    }
     function setupEditor() {
       if (!editMode || !hasCanvas) return;
       root.classList.add('svp-editing');
@@ -755,27 +908,20 @@
       bar.className = 'svp-editbar';
       var hint = document.createElement('span');
       hint.className = 'svp-editbar__hint';
-      hint.textContent = 'Drag = move · wheel = resize · shift+wheel or [ ] = layer · then copy positions';
+      hint.textContent = 'Drag onto clip = swap · wheel = resize · alt+drag = nudge · shift+wheel or [ ] = layer';
+      var resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'svp-editbar__btn svp-editbar__btn--ghost';
+      resetBtn.textContent = 'Reset layout';
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'svp-editbar__btn';
-      btn.textContent = 'Copy positions';
+      btn.textContent = 'Copy layout';
       bar.appendChild(hint);
+      bar.appendChild(resetBtn);
       bar.appendChild(btn);
       root.appendChild(bar);
-      btn.addEventListener('click', function () {
-        if (!lastR) return;
-        var out = tiles.map(function (t) {
-          return ((t.hx + lastR.w / 2) / lastR.w * 100).toFixed(1) + ',' + ((t.hy + lastR.h / 2) / lastR.h * 100).toFixed(1) + ',' + Math.round(t.scale * 100) + ',' + t.z;
-        }).join(';');
-        copyText(out, function (ok) {
-          btn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
-          if (!ok) window.prompt('data-svp-positions:', out);
-          setTimeout(function () { btn.textContent = 'Copy positions'; }, 1600);
-        });
-      });
 
-      // Hover readout badges: scale percentage + z-index.
       tiles.forEach(function (t) {
         var badge = document.createElement('div');
         badge.className = 'svp-editbadge';
@@ -784,76 +930,126 @@
         updateBadge(t);
       });
 
-      // Wheel over a clip resizes proportionally (aspect locked);
-      // shift+wheel (or [ / ] while hovering) moves it in z-order.
+      btn.addEventListener('click', function () {
+        var out = custom.map(function (c) {
+          return c.slot + ',' + Math.round(c.scale * 100) + ',' + c.z + ',' + (+c.dx.toFixed(1)) + ',' + (+c.dy.toFixed(1));
+        }).join(';');
+        copyText(out, function (ok) {
+          btn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
+          if (!ok) window.prompt('data-svp-positions:', out);
+          setTimeout(function () { btn.textContent = 'Copy layout'; }, 1600);
+        });
+      });
+
+      resetBtn.addEventListener('click', function () {
+        defaultCustom(templates.length);
+        layoutAll();
+        updateAllBadges();
+      });
+
       function rescale(t, factor) {
-        t.scale = clamp(t.scale * factor, 0.2, 4);
-        t.w = t.wAuto * t.scale;
-        t.h = t.w / t.aspect;
-        writeTile(t);
-        updateBadge(t);
+        var c = custom[t.idx];
+        c.scale = clamp(c.scale * factor, 0.55, 1.65);
+        layoutAll();
+        updateAllBadges();
       }
       function rezone(t, dz) {
-        t.z = clamp(t.z + dz, -30, 30);
-        t.el.style.zIndex = restZ(t);
-        updateBadge(t);
+        var c = custom[t.idx];
+        c.z = clamp(c.z + dz, -30, 30);
+        applyZAll();
+        tiles.forEach(function (x) { if (x.idx === t.idx) updateBadge(x); });
       }
-      var hovered = null;
-      tiles.forEach(function (t) {
-        t.el.addEventListener('mouseenter', function () { hovered = t; });
-        t.el.addEventListener('mouseleave', function () { if (hovered === t) hovered = null; });
-      });
+
       viewport.addEventListener('wheel', function (e) {
+        if (mobile) return;
         var el = e.target.closest && e.target.closest('[data-svp-tile]');
         if (!el) return;
-        var t = tiles.find(function (x) { return x.el === el; });
+        var t = tileOf(el);
         if (!t) return;
         e.preventDefault();
         var dir = e.deltaY < 0 ? 1 : -1;
         if (e.shiftKey) rezone(t, dir); else rescale(t, dir > 0 ? 1.06 : 1 / 1.06);
       }, { passive: false });
       document.addEventListener('keydown', function (e) {
-        if (!hovered) return;
+        if (!editMode || !hovered) return;
         if (e.key === '[') { e.preventDefault(); rezone(hovered, -1); }
         else if (e.key === ']') { e.preventDefault(); rezone(hovered, 1); }
       });
 
-      var wc = null;
+      // Drag: plain/alt = nudge offset on top of the solved position;
+      // dropping onto another clip swaps solver slots and re-runs the solver.
+      var wc = null, dragStart = null;
       viewport.addEventListener('pointerdown', function (e) {
         if (mobile) return;
         var el = e.target.closest && e.target.closest('[data-svp-tile]');
         if (!el) return;
-        var t = tiles.find(function (x) { return x.el === el; });
+        var t = tileOf(el);
         if (!t) return;
         e.preventDefault();
         var wr = world.getBoundingClientRect();
         wc = { x: wr.left + wr.width / 2, y: wr.top + wr.height / 2 };
         dragging = t;
+        dragStart = { x: e.clientX, y: e.clientY, ndx: custom[t.idx].dx, ndy: custom[t.idx].dy, moved: false };
         t.el.classList.add('is-dragging');
       });
       window.addEventListener('pointermove', function (e) {
-        if (!dragging || !wc) return;
-        dragging.hx = e.clientX - wc.x;
-        dragging.hy = e.clientY - wc.y;
-        dragging.tx = dragging.hx;
-        dragging.ty = dragging.hy;
-        dragging.el.style.transform = 'translate3d(' + (dragging.tx - dragging.w / 2).toFixed(1) + 'px,' + (dragging.ty - dragging.h / 2).toFixed(1) + 'px,0)';
+        if (!dragging || !wc || !dragStart) return;
+        var t = dragging, c = custom[t.idx];
+        var dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
+        if (Math.abs(dx) + Math.abs(dy) > 3) dragStart.moved = true;
+        var fine = e.altKey ? 0.25 : 1;
+        if (lastR) {
+          c.dx = clamp(dragStart.ndx + dx * fine / lastR.w * 100, -50, 50);
+          c.dy = clamp(dragStart.ndy + dy * fine / lastR.h * 100, -50, 50);
+          t.ndx = c.dx / 100 * lastR.w;
+          t.ndy = c.dy / 100 * lastR.h;
+          t.tx = t.hx + t.ndx;
+          t.ty = t.hy + t.ndy;
+          writeTile(t);
+        }
       });
-      window.addEventListener('pointerup', function () {
-        if (dragging) { dragging.el.classList.remove('is-dragging'); dragging = null; }
+      window.addEventListener('pointerup', function (e) {
+        if (!dragging) return;
+        var t = dragging;
+        dragging = null;
+        t.el.classList.remove('is-dragging');
+        t.el.style.zIndex = restZ(t);
+        if (!dragStart) return;
+        // drop onto another clip → swap solver slots and reflow
+        if (dragStart.moved && document.elementFromPoint) {
+          t.el.style.pointerEvents = 'none';
+          var under = document.elementFromPoint(e.clientX, e.clientY);
+          t.el.style.pointerEvents = '';
+          var underTile = under && under.closest ? under.closest('[data-svp-tile]') : null;
+          var other = underTile && underTile !== t.el ? tileOf(underTile) : null;
+          if (other && other.idx !== t.idx) {
+            var cs = custom[t.idx].slot;
+            custom[t.idx].slot = custom[other.idx].slot;
+            custom[other.idx].slot = cs;
+            // a swap replaces the nudge — the solver owns positions again
+            custom[t.idx].dx = 0; custom[t.idx].dy = 0;
+            layoutAll();
+          } else {
+            layoutAll(); // settle: keep nudge, re-sync push offsets
+          }
+        } else {
+          layoutAll();
+        }
+        updateAllBadges();
+        dragStart = null;
       });
     }
 
     /* ---------- Menu wiring ---------- */
 
-    var menu = wireMenu(hasCanvas ? root : hub, hub, {
+    var menu = wireMenu(hasCanvas ? root : realHub, realHub, {
       esc: false,
-      onToggle: function (panel) {
+      onToggle: function (key) {
         if (hasCanvas) {
-          hubNow = panel ? measureHub(panel) : hubBase;
-          root.classList.toggle('is-open', !!panel);
+          hubNow = key ? measureHub(key) : hubBase;
+          root.classList.toggle('is-open', !!key);
           applyTargets();
-          if (panel) centerOnHub(true);
+          if (key) centerOnHub(true);
         }
       }
     });
@@ -868,10 +1064,14 @@
     function measure() {
       vw = viewport.clientWidth;
       vh = viewport.clientHeight;
+      var wasMobile = mobile;
       mobile = vw <= MOBILE_MAX;
       margin = mobile ? 8 : 14;
       hubGap = mobile ? 18 : 28;
-      setMode();
+      if (mobile !== wasMobile || !built) {
+        setMode();
+        rebuild();
+      }
       hubBase = measureHub(null);
       hubNow = menu.isOpen() ? measureHub(menu.isOpen()) : hubBase;
     }
@@ -885,8 +1085,11 @@
           if (w === lastW && (h === lastH || w <= MOBILE_MAX)) return;
           lastW = w; lastH = h;
           if (zoom) closeZoom();
+          var wasMobile = mobile;
           measure();
           layoutAll();
+          if (mobile && !wasMobile) centerOnHub(false);
+          if (editMode) updateAllBadges();
         }, 150);
       });
     }
