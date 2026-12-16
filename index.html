@@ -29,9 +29,9 @@
        Tiles are placed in DOM order: corners and outer edges first (clockwise from top-left), then inward.
        Optional per tile: data-svp-zone="top|bottom|left|right|top-left|..."
        and data-svp-order="<number>".
-       Manual layout: data-svp-positions="slot,scale,z,dx,dy;..." in tile DOM
+       Manual layout: data-svp-positions="scale,push,dur|slot,scale,z,dx,dy,mSlot;..." in tile DOM
        order (slot = solver seed order, scale = %, z = layer, dx/dy = nudge %).
-       Add ?layout=1 to the URL for the drag/swap/resize/layer editor.
+       Add ?layout=1 to the URL for the drag/swap/resize/layer editor with undo, paste, tuning sliders, and mobile ordering.
        ============================================================ -->
   <div id="sahv-video" class="svp-root" data-svp-root>
 

@@ -7,8 +7,8 @@
                          (svp-menu-link, svp-corner, svp-lang__link, svp-text, …)
                          so they can be styled natively in the Designer.
 
-   Mobile switches to a single full-width column of clips above and below the hub
-   with vertical-only scrolling. Add ?layout=1 to the URL for the drag layout
+   Mobile switches to a finite vertical flow of two tightly packed clip columns
+   above and below the hub. Add ?layout=1 to the URL for the drag layout
    editor (positions are saved in the data-svp-positions attribute on the root). */
 
 /* =====================================================================
@@ -20,6 +20,7 @@
   --svp-tile-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --svp-hub-ms: 380ms;
   --svp-tile-ms: 500ms;
+  --svp-push-dur: 420ms;
   position: fixed;
   inset: 0;
   z-index: 1;
@@ -69,8 +70,50 @@ html.svp-lock body {
   width: 0;
   height: 0;
 }
-/* Smooth vertical shift on mobile while the hub grows/shrinks. */
-.svp-root.is-scroll .svp-world { transition: top var(--svp-tile-ms) var(--svp-tile-ease); }
+/* Mobile finite flow: real document order is top clips → hub → bottom clips.
+   Each group uses two independent flex columns, so mixed aspect ratios never
+   create CSS-grid row holes beside tall 9:16 clips. */
+.svp-root.is-scroll .svp-world {
+  position: static;
+  width: auto;
+  height: auto;
+  padding: 8px 8px 24px;
+  transition: none;
+}
+.svp-root .svp-mobile-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+.svp-root .svp-mobile-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+}
+.svp-root .svp-mobile-col {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.svp-root.is-scroll .svp-tile {
+  position: relative;
+  width: 100% !important;
+  height: auto !important;
+  transform: none !important;
+  flex: none;
+}
+.svp-root.is-scroll .svp-hub {
+  position: relative;
+  left: auto;
+  top: auto;
+  margin: 8px auto;
+  transform: none;
+  flex: none;
+}
 
 /* Tiles */
 .svp-tile {
@@ -81,7 +124,7 @@ html.svp-lock body {
   cursor: pointer;
   outline: none;
   transition:
-    transform var(--svp-tile-ms) var(--svp-tile-ease),
+    transform var(--svp-push-dur) var(--svp-ease),
     width var(--svp-tile-ms) var(--svp-tile-ease),
     height var(--svp-tile-ms) var(--svp-tile-ease);
 }
@@ -134,7 +177,7 @@ html.svp-lock body {
   transform: translate(-50%, -50%);
   cursor: default;
 }
-.svp-hub.svp-hub--measure { visibility: hidden; pointer-events: none; z-index: -1; }
+.svp-hub.svp-hub--measure { position: absolute !important; left: 0; top: 0; visibility: hidden; pointer-events: none; z-index: -1; }
 .svp-hub.svp-hub--measure,
 .svp-hub.svp-hub--measure * { transition: none !important; animation: none !important; }
 .svp-corner,
@@ -188,7 +231,8 @@ html.svp-lock body {
 .svp-zoom img { width: 100%; height: 100%; max-width: none; display: block; object-fit: cover; pointer-events: none; }
 
 /* ?layout=1 layout editor */
-.svp-editing .svp-tile { cursor: grab; }
+.svp-editing .svp-tile { cursor: grab; touch-action: none; }
+.svp-editing .svp-tile.is-dragging .svp-tile__inner { transition: none; }
 .svp-tile.is-dragging { transition: none !important; z-index: 70 !important; cursor: grabbing; }
 .svp-editbadge {
   position: absolute;
@@ -209,17 +253,22 @@ html.svp-lock body {
   transition: opacity 0.15s ease;
 }
 .svp-editing .svp-tile:hover .svp-editbadge,
-.svp-editing .svp-tile.is-dragging .svp-editbadge { opacity: 1; }
+.svp-editing .svp-tile.is-dragging .svp-editbadge,
+.svp-editing .svp-tile.is-edit-selected .svp-editbadge { opacity: 1; }
 .svp-editbar {
   position: absolute;
   left: 50%;
   bottom: 18px;
   z-index: 80;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  max-width: calc(100vw - 24px);
   padding: 8px 10px 8px 16px;
-  border-radius: 999px;
+  border-radius: 24px;
   background: rgba(20, 20, 20, 0.92);
   border: 1px solid #333;
   font-family: Arial, sans-serif;
@@ -244,6 +293,42 @@ html.svp-lock body {
   border: 1px solid #555;
 }
 .svp-editbar__btn--ghost:hover { background: #2a2a2a; color: #fff; }
+.svp-editbar__btn:disabled { opacity: 0.38; cursor: default; }
+.svp-editbar__btn:disabled:hover { background: transparent; color: #ccc; }
+.svp-editbar__control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.svp-editbar__control input[type="range"] {
+  width: 86px;
+  margin: 0;
+  accent-color: #f5f5f5;
+}
+.svp-editbar__label { color: #888; }
+.svp-editbar__value {
+  min-width: 44px;
+  color: #f0f0f0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.svp-editing .svp-tile.is-edit-selected .svp-tile__inner {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .svp-editbar {
+    bottom: 8px;
+    padding: 8px;
+    font-size: 11px;
+    gap: 7px 9px;
+  }
+  .svp-editbar__hint { width: 100%; text-align: center; }
+  .svp-editbar__btn { padding: 6px 10px; }
+  .svp-editbar__control input[type="range"] { width: 64px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .svp-tile,

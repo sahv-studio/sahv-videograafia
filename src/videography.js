@@ -5,22 +5,23 @@
  * sized from one unified viewport-area scale factor, seeded on a fixed
  * perimeter/ring order, then relaxed (~180 iterations, synchronous, <3ms) with
  * three forces: perimeter clamping, hub repulsion barrier (resting bounds +
- * 28px pad), and clip-to-clip soft repulsion toward a 14px target gap. Same
+ * 22–28px pad), and clip-to-clip soft repulsion toward a 10–14px target gap. Same
  * seed + same viewport = same pixels, so resizing back and forth never drifts.
  *
- * Menu open: per-clip radial shoot-out — each clip moves along its radial
- * vector from the viewport center with inverse-distance falloff.
+ * Menu open: clips move only far enough to hug the expanded hub barrier
+ * (plus a small configurable pad), then clamped back inside the viewport.
  *
- * ?layout=1 editor: drag onto another clip = swap solver slots, wheel =
- * proportional rescale (0.55–1.65), Alt+drag = fine post-solver nudge,
- * shift+wheel or [ / ] = z-order. Layout persists via data-svp-positions as
- * "slot,scale,z,dx,dy;…" in Navigator order (legacy x,y[,scale[,z]] entries
- * degrade gracefully to scale/z only).
+ * ?layout=1 editor: drag/tap clips to swap solver slots (desktop) or mobile
+ * order slots, wheel = proportional rescale, Alt+drag = fine post-solver nudge,
+ * shift+wheel or [ / ] = z-order. Undo/redo, paste, global scale, push distance
+ * and animation speed live in the toolbar. Layout persists via
+ * data-svp-positions as "scale,push,dur|slot,scale,z,dx,dy,mSlot;…" and remains
+ * backward-compatible with older five-field and x/y formats.
  *
- * Mobile (<=767px): 2-column staggered masonry (10px gap, true aspect ratios),
- * 12 clips above and 12 below the hub, wrapped in a 3-cycle seamless infinite
- * vertical loop. Cloned cycles strip duplicate ids; menu/terms clicks work via
- * delegation in every cycle.
+ * Mobile (<=767px): finite top-to-bottom flow — top clips, hub, bottom clips.
+ * Each 12-clip group is packed into two independent flex columns by assigning
+ * the next clip (ordered by mSlot) to the column with the smaller accumulated
+ * height/width ratio, eliminating row-grid gaps beside vertical clips.
  *
  * Standalone: any [data-svp-hub] without the canvas still gets the accordion.
  */
@@ -35,7 +36,6 @@
   var MOSAIC_COLS = [4, 6, 9, 13, 19, 28, 40, 58, 84];
   var MOBILE_MAX = 767;
   var MAX_OVERLAP = 0.08;
-  var TARGET_GAP = 14;
   var ZONES = {
     top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0],
     'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1]
@@ -70,8 +70,7 @@
   }
 
   /* ---------- Accordion menu (shared by canvas + standalone pages) ----------
-     Key-global: a trigger opens every panel in scope sharing its key, so the
-     cloned mobile loop cycles all mirror the same open/close state. */
+     Key-global: a trigger opens every panel in scope sharing its key. */
 
   function panelFor(scope, trigger) {
     var item = trigger.closest && trigger.closest(ITEM);
@@ -177,8 +176,8 @@
     var originY = 0;
     var sizer = null;
     var lastR = null;
-    var cycleH = 0;
-    var tiles = [];        // element-bound tile objects (incl. mobile clones)
+    var targetGap = 14;
+    var tiles = [];        // element-bound tile objects
     var templates = [];    // pristine tile templates + meta, in Navigator order
     var dragging = null;
     var hovered = null;
@@ -186,26 +185,48 @@
     /* ---------- Custom layout state (per Navigator index, survives rebuilds) ---------- */
 
     var custom = [];
+    var settings = { scale: 1, push: 0.55, dur: 420 };
     function defaultCustom(n) {
       custom = [];
-      for (var i = 0; i < n; i++) custom.push({ slot: i, scale: 1, z: 0, dx: 0, dy: 0 });
+      for (var i = 0; i < n; i++) custom.push({ slot: i, scale: 1, z: 0, dx: 0, dy: 0, mSlot: i });
     }
 
     function parsePositions(str, n) {
       defaultCustom(n);
+      settings = { scale: 1, push: 0.55, dur: 420 };
       if (!str) return;
-      String(str).split(/[;|]/).forEach(function (entry, i) {
+      str = String(str).trim();
+      var entries;
+      var pipe = str.indexOf('|');
+      var first = pipe >= 0 ? str.slice(0, pipe) : '';
+      if (pipe >= 0 && first.indexOf('=') !== -1) {
+        first.split(',').forEach(function (kv) {
+          var parts = kv.split('='), key = (parts[0] || '').trim().toLowerCase(), val = parseFloat(parts[1]);
+          if (!isFinite(val)) return;
+          if (key === 'scale') settings.scale = clamp(val, 0.7, 1.45);
+          else if (key === 'push') settings.push = clamp(val, 0.2, 1.5);
+          else if (key === 'dur') settings.dur = Math.round(clamp(val, 200, 900));
+        });
+        entries = str.slice(pipe + 1).split(';');
+      } else {
+        entries = str.split(/[;|]/);
+      }
+      entries = entries.filter(function (entry) {
+        return entry.trim().toLowerCase() !== 'slot,scale,z,dx,dy,mslot';
+      });
+      entries.forEach(function (entry, i) {
         if (i >= n) return;
-        var q = entry.split(',');
+        var q = entry.trim().split(',');
         if (q.length >= 5) {
-          // current format: slot,scale,z,dx,dy
+          // current format: slot,scale,z,dx,dy[,mSlot]
           var slot = parseInt(q[0], 10), scale = parseFloat(q[1]), z = parseInt(q[2], 10);
-          var dx = parseFloat(q[3]), dy = parseFloat(q[4]);
+          var dx = parseFloat(q[3]), dy = parseFloat(q[4]), mSlot = parseInt(q[5], 10);
           if (isFinite(slot)) custom[i].slot = clamp(slot, 0, n - 1);
           if (isFinite(scale)) custom[i].scale = clamp(scale / 100, 0.55, 1.65);
           if (isFinite(z)) custom[i].z = clamp(z, -30, 30);
           if (isFinite(dx)) custom[i].dx = clamp(dx, -50, 50);
           if (isFinite(dy)) custom[i].dy = clamp(dy, -50, 50);
+          if (isFinite(mSlot)) custom[i].mSlot = clamp(mSlot, 0, n - 1);
         } else if (q.length >= 2) {
           // legacy format: x,y[,scale[,z]] — positions are solver-owned now,
           // but scale and z still carry over.
@@ -214,6 +235,19 @@
           if (isFinite(lz)) custom[i].z = clamp(lz, -30, 30);
         }
       });
+    }
+
+    function fmtNum(v, digits) {
+      return (+v.toFixed(digits)).toString();
+    }
+    function serializeLayout() {
+      var header = 'scale=' + fmtNum(settings.scale, 2) + ',push=' + fmtNum(settings.push, 2) + ',dur=' + Math.round(settings.dur);
+      return header + '|' + custom.map(function (c) {
+        return c.slot + ',' + Math.round(c.scale * 100) + ',' + c.z + ',' + fmtNum(c.dx, 1) + ',' + fmtNum(c.dy, 1) + ',' + c.mSlot;
+      }).join(';');
+    }
+    function applySettings() {
+      root.style.setProperty('--svp-push-dur', Math.round(settings.dur) + 'ms');
     }
 
     /* ---------- Templates: capture the authored tiles once ---------- */
@@ -287,40 +321,32 @@
 
     var built = false;
     function rebuild() {
-      // remove previous tile elements and cloned hubs
+      // remove previous tile elements and the prior mobile wrapper
       tiles.forEach(function (t) { t.el.remove(); });
       tiles = [];
-      Array.prototype.forEach.call(world.querySelectorAll('.svp-hub-clone'), function (h) { h.remove(); });
-
-      var cycles = mobile ? [-1, 0, 1] : [0];
-      var n = templates.length;
-
-      // hub clones for the non-primary cycles (ids stripped, events delegated)
-      if (mobile) {
-        [-1, 1].forEach(function (c) {
-          var clone = realHub.cloneNode(true);
-          stripIds(clone);
-          clone.classList.add('svp-hub-clone');
-          clone.setAttribute('data-svp-cycle', String(c));
-          world.appendChild(clone);
-        });
+      var oldFlow = world.querySelector('.svp-mobile-flow');
+      if (oldFlow) {
+        if (oldFlow.contains(realHub)) world.appendChild(realHub);
+        oldFlow.remove();
       }
-      realHub.setAttribute('data-svp-cycle', '0');
+      var n = templates.length;
+      mobileOrgKey = '';
+
+      realHub.removeAttribute('data-svp-cycle');
       if (!realHub.parentNode) world.appendChild(realHub);
 
       var frag = document.createDocumentFragment();
-      cycles.forEach(function (c) {
-        for (var i = 0; i < n; i++) {
-          var wrap = document.createElement('div');
-          wrap.innerHTML = templates[i].html;
-          var el = wrap.firstChild;
-          stripIds(el);
-          var t = buildTile(el, i, c);
-          tiles.push(t);
-          frag.appendChild(el);
-        }
-      });
+      for (var i = 0; i < n; i++) {
+        var wrap = document.createElement('div');
+        wrap.innerHTML = templates[i].html;
+        var el = wrap.firstChild;
+        stripIds(el);
+        var t = buildTile(el, i, 0);
+        tiles.push(t);
+        frag.appendChild(el);
+      }
       world.appendChild(frag);
+      if (mobile) organizeMobileTiles(true);
 
       // deterministic per-index jitter, identical on every rebuild/resize
       var rand = rng(20210);
@@ -380,7 +406,7 @@
     // seed order (outer ring clockwise from the top-left corner, then inner ring).
     function ringSeeds(R, n, w0, h0, hw, hh) {
       var ox = R.w / 2 - w0 / 2, oy = R.h / 2 - h0 / 2;
-      var ix = hw + w0 / 2 + TARGET_GAP, iy = hh + h0 / 2 + TARGET_GAP;
+      var ix = hw + w0 / 2 + targetGap, iy = hh + h0 / 2 + targetGap;
       var Pout = 4 * (ox + oy), Pin = 4 * (ix + iy);
       var innerN = clamp(Math.round(n * Pin / (Pout + Pin)), 0, n);
       var outerN = n - innerN;
@@ -396,17 +422,17 @@
           for (j = i + 1; j < n; j++) {
             var a = boxes[i], b = boxes[j];
             var dx = b.x - a.x, dy = b.y - a.y;
-            var ox = (a.w + b.w) / 2 + TARGET_GAP - Math.abs(dx);
-            var oy = (a.h + b.h) / 2 + TARGET_GAP - Math.abs(dy);
+            var ox = (a.w + b.w) / 2 + targetGap - Math.abs(dx);
+            var oy = (a.h + b.h) / 2 + targetGap - Math.abs(dy);
             if (ox <= 0 || oy <= 0) continue;
             // allow light overlap on tight viewports: stop pushing at MAX_OVERLAP
             var minA = Math.min(a.w * a.h, b.w * b.h);
             if (ox < oy) {
               var need = ox - (1 - MAX_OVERLAP) * Math.min(a.w, b.w) * 0;
-              var s = (dx < 0 ? -1 : 1) * Math.min(ox, TARGET_GAP) * 0.28;
+              var s = (dx < 0 ? -1 : 1) * Math.min(ox, targetGap) * 0.28;
               a.x -= s; b.x += s;
             } else {
-              var s2 = (dy < 0 ? -1 : 1) * Math.min(oy, TARGET_GAP) * 0.28;
+              var s2 = (dy < 0 ? -1 : 1) * Math.min(oy, targetGap) * 0.28;
               a.y -= s2; b.y += s2;
             }
           }
@@ -455,9 +481,19 @@
       var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
       var hubSafe = (hubBase.w + 2 * hubGap) * (hubBase.h + 2 * hubGap);
       var out = null;
+      // Narrow and squarer desktop windows need a larger share of the viewport:
+      // otherwise the fixed hub footprint consumes the area budget and clips collapse.
+      var narrowT = clamp((1250 - vw) / (1250 - 768), 0, 1);
+      var narrowBoost = 1 + 0.42 * narrowT;
+      var aspectNow = vw / Math.max(1, vh);
+      var squareBoost = aspectNow < 1.45 ? 1 + Math.min(0.16, (1.45 - aspectNow) * 0.14) : 1;
+      var viewportBoost = Math.min(1.52, narrowBoost * squareBoost);
+      var floorW = clamp(vw * 0.14, 104, 154);
       for (var fill = 0.8; fill >= 0.4 && !out; fill -= 0.06) {
         // unified viewport-area scale factor: one shared unit area per clip
-        var unit = (R.w * R.h - hubSafe) * fill / n;
+        var avail = Math.max(R.w * R.h * 0.18, R.w * R.h - hubSafe);
+        var unit = avail * fill * viewportBoost / n;
+        unit = Math.max(unit, floorW * floorW * 9 / 16);
         var w0 = Math.sqrt(unit * 16 / 9), h0 = w0 * 9 / 16;
         var seeds = ringSeeds(R, n, w0, h0, hw, hh);
         var boxes = [];
@@ -466,7 +502,7 @@
         for (i = 0; i < n; i++) bySlot[custom[i].slot] = i;
         for (i = 0; i < n; i++) {
           var aspect = templates[i].aspect || 16 / 9;
-          var scale = custom[i].scale;
+          var scale = custom[i].scale * settings.scale;
           var w = Math.sqrt(unit * aspect) * scale;
           var seed = seeds[clamp(custom[i].slot, 0, n - 1)];
           boxes.push({
@@ -480,13 +516,14 @@
       }
       if (!out) {
         // last resort: accept the tightest run with light overlap
-        var unit2 = (R.w * R.h - hubSafe) * 0.4 / n;
+        var avail2 = Math.max(R.w * R.h * 0.18, R.w * R.h - hubSafe);
+        var unit2 = Math.max(avail2 * 0.4 * viewportBoost / n, floorW * floorW * 9 / 16);
         var w02 = Math.sqrt(unit2 * 16 / 9), h02 = w02 * 9 / 16;
         var seeds2 = ringSeeds(R, n, w02, h02, hw, hh);
         out = [];
         for (var k = 0; k < n; k++) {
           var a2 = templates[k].aspect || 16 / 9;
-          var w2 = Math.sqrt(unit2 * a2) * custom[k].scale;
+          var w2 = Math.sqrt(unit2 * a2) * custom[k].scale * settings.scale;
           var s2 = seeds2[clamp(custom[k].slot, 0, n - 1)];
           out.push({ idx: k, w: w2, h: w2 / a2, x: s2.x, y: s2.y });
         }
@@ -502,13 +539,72 @@
       return (15 + v * 15) * (r() < 0.5 ? -1 : 1) * 0.6;
     }
 
-    /* ---------- Mobile: 2-column staggered masonry ---------- */
+    /* ---------- Mobile: finite two-column flow masonry ---------- */
+
+    var mobileOrgKey = '';
+    function mobileOrder() {
+      return custom.map(function (c, idx) { return { idx: idx, m: isFinite(c.mSlot) ? c.mSlot : idx }; })
+        .sort(function (a, b) { return a.m - b.m || a.idx - b.idx; })
+        .map(function (x) { return x.idx; });
+    }
+
+    // Build real flex columns rather than a row grid. Sequential clips go into
+    // the column with the smaller accumulated height/width ratio, so mixed
+    // 16:9 and 9:16 assets pack without row-height holes.
+    function organizeMobileTiles(force) {
+      if (!mobile || !tiles.length) return;
+      var ordered = mobileOrder();
+      var key = ordered.map(function (idx) { return idx + ':' + (templates[idx].aspect || 1.777).toFixed(4); }).join('|');
+      var flow = world.querySelector('.svp-mobile-flow');
+      if (!force && flow && key === mobileOrgKey) return;
+      mobileOrgKey = key;
+      if (!flow) {
+        flow = document.createElement('div');
+        flow.className = 'svp-mobile-flow';
+        world.appendChild(flow);
+      }
+      while (flow.firstChild) flow.removeChild(flow.firstChild);
+
+      var byIdx = {};
+      tiles.forEach(function (t) { byIdx[t.idx] = t; });
+      var half = Math.ceil(ordered.length / 2);
+      var groups = [ordered.slice(0, half), ordered.slice(half)];
+      var parts = [];
+
+      groups.forEach(function (indices) {
+        var group = document.createElement('div');
+        group.className = 'svp-mobile-group';
+        var cols = [];
+        var acc = [0, 0];
+        for (var c = 0; c < 2; c++) {
+          var col = document.createElement('div');
+          col.className = 'svp-mobile-col';
+          cols.push(col);
+          group.appendChild(col);
+        }
+        indices.forEach(function (idx) {
+          var t = byIdx[idx];
+          if (!t) return;
+          var aspect = templates[idx].aspect || 16 / 9;
+          var target = acc[0] <= acc[1] ? 0 : 1;
+          t.el.style.aspectRatio = String(aspect);
+          cols[target].appendChild(t.el);
+          acc[target] += 1 / aspect;
+        });
+        parts.push(group);
+      });
+
+      flow.appendChild(parts[0]);
+      flow.appendChild(realHub);
+      flow.appendChild(parts[1]);
+    }
 
     function layoutMasonry() {
-      var n = templates.length, half = Math.ceil(n / 2);
+      var ordered = mobileOrder();
+      var n = ordered.length, half = Math.ceil(n / 2);
       var gap = 10;
       var colW = (vw - 2 * margin - gap) / 2;
-      var pos = {}; // idx -> {x,y,w,h} in primary-cycle coords (hub center = 0,0)
+      var pos = {}; // idx -> {x,y,w,h} in hub-centered coordinates
       var i, t;
 
       function stackGroup(indices, startY, dir) {
@@ -530,14 +626,11 @@
         return Math.max(Math.abs(colY[0] - startY), Math.abs(colY[1] - startY));
       }
 
-      var topIdx = [], botIdx = [];
-      for (i = 0; i < n; i++) (i < half ? topIdx : botIdx).push(i);
+      var topIdx = ordered.slice(0, half), botIdx = ordered.slice(half);
       var hubTop = -hubBase.h / 2 - hubGap;
       var hubBot = hubBase.h / 2 + hubGap;
-      var topH = stackGroup(topIdx, hubTop, -1);
-      var botH = stackGroup(botIdx, hubBot, 1);
-      var contentH = Math.max(topH, botH) + hubBase.h / 2 + hubGap;
-      cycleH = Math.max(vh, 2 * contentH + 2 * margin + 40);
+      stackGroup(topIdx, hubTop, -1);
+      stackGroup(botIdx, hubBot, 1);
       return pos;
     }
 
@@ -546,22 +639,19 @@
     function layoutAll() {
       lastR = layoutRect();
       if (mobile) {
+        organizeMobileTiles();
         var pos = layoutMasonry();
-        originY = 1.5 * cycleH;
+        originY = 0;
         tiles.forEach(function (t) {
           var p = pos[t.idx];
           t.w = p.w; t.h = p.h;
-          t.cycY = t.cycle * cycleH;
+          t.cycY = 0;
           t.hx = p.x;
-          t.hy = p.y + t.cycY;
+          t.hy = p.y;
           t.ndx = 0; t.ndy = 0;
         });
-        if (sizer) sizer.style.height = Math.ceil(3 * cycleH) + 'px';
-        world.style.top = originY + 'px';
-        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) {
-          var cyc = parseFloat(h.getAttribute('data-svp-cycle') || 0);
-          h.style.top = (cyc * cycleH) + 'px';
-        });
+        world.style.top = '';
+        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) { h.style.top = ''; });
       } else {
         Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) { h.style.top = ''; });
         var boxes = solveDesktop(lastR);
@@ -579,6 +669,7 @@
       }
       applyTargets();
       applyZAll();
+      ensureEditBadges();
     }
 
     /* ---------- Resting z-index layering + hover boost ---------- */
@@ -593,7 +684,15 @@
       for (var i = 0; i < tiles.length; i++) tiles[i].el.style.zIndex = restZ(tiles[i]);
     }
 
-    /* ---------- Per-clip radial shoot-out on menu open ---------- */
+    /* ---------- Expanded-hub barrier push on menu open ---------- */
+
+    function clampTargetToViewport(t) {
+      if (!lastR) return;
+      var x0 = -lastR.w / 2 + t.w / 2, x1 = lastR.w / 2 - t.w / 2;
+      var y0 = -lastR.h / 2 + t.h / 2, y1 = lastR.h / 2 - t.h / 2;
+      if (x0 <= x1) t.tx = clamp(t.tx, x0, x1);
+      if (y0 <= y1) t.ty = clamp(t.ty, y0, y1);
+    }
 
     function solveTargets() {
       var dw = Math.max(0, (hubNow.w - hubBase.w) / 2), dh = Math.max(0, (hubNow.h - hubBase.h) / 2);
@@ -604,26 +703,21 @@
         t.ty = t.hy + t.ndy;
       }
       if (!dw && !dh) return;
-      var maxD = Math.hypot(vw, vh) / 2;
-      var mag = Math.max(dw, dh) * 1.35 + 24;
-      var hw = hubNow.w / 2 + hubGap, hh = hubNow.h / 2 + hubGap;
-      for (i = 0; i < n; i++) {
-        var t2 = tiles[i];
-        var rx = t2.tx, ry = t2.ty - t2.cycY;
-        var dist = Math.hypot(rx, ry);
-        if (dist < 1) { rx = 0; ry = -1; dist = 1; }
-        // inverse-distance falloff: closer clips shoot further, corners barely move
-        var falloff = clamp(1.7 - dist / maxD, 0.22, 1);
-        t2.tx += (rx / dist) * mag * falloff;
-        t2.ty += (ry / dist) * mag * falloff;
-      }
-      // hard guarantee: nothing inside the expanded hub barrier
+      // Hug the expanded hub: the barrier is the menu's actual half-extents plus
+      // a comfortable pad. The push setting scales that pad instead of adding a
+      // large radial blast, so outer clips remain usable inside the viewport.
+      var pad = clamp(28 * (0.65 + 0.65 * settings.push), 20, 42);
+      var hw = hubNow.w / 2 + pad, hh = hubNow.h / 2 + pad;
       for (i = 0; i < n; i++) pushOutBarrier(tiles[i], hw, hh);
-      for (var it = 0; it < 6; it++) {
+      for (i = 0; i < n; i++) clampTargetToViewport(tiles[i]);
+      for (var it = 0; it < 7; it++) {
         for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
           if (tiles[i].cycle === tiles[j].cycle) separate(tiles[i], tiles[j]);
         }
-        for (i = 0; i < n; i++) pushOutBarrier(tiles[i], hw, hh);
+        for (i = 0; i < n; i++) {
+          pushOutBarrier(tiles[i], hw, hh);
+          clampTargetToViewport(tiles[i]);
+        }
       }
     }
 
@@ -650,6 +744,17 @@
     }
 
     function applyTargets() {
+      if (mobile) {
+        for (var mi = 0; mi < tiles.length; mi++) {
+          var mt = tiles[mi];
+          mt.el.style.width = '';
+          mt.el.style.height = '';
+          mt.el.style.transform = '';
+          mt.el.style.aspectRatio = String(templates[mt.idx].aspect || mt.aspect || 16 / 9);
+          mt.lastT = '';
+        }
+        return;
+      }
       solveTargets();
       for (var i = 0; i < tiles.length; i++) {
         var t = tiles[i];
@@ -662,39 +767,34 @@
       }
     }
 
-    /* ---------- Mobile: vertical-only scrolling + seamless infinite loop ---------- */
+    /* ---------- Mobile: finite vertical scrolling ---------- */
 
     function setMode() {
       root.classList.toggle('is-scroll', mobile);
-      if (mobile) {
-        if (!sizer) { sizer = document.createElement('div'); sizer.className = 'svp-sizer'; viewport.insertBefore(sizer, viewport.firstChild); }
-      } else {
-        if (sizer) { sizer.remove(); sizer = null; }
+      if (sizer) { sizer.remove(); sizer = null; }
+      if (!mobile) {
         world.style.top = '';
+        viewport.scrollTop = 0;
         originY = 0;
       }
     }
 
-    function centerOnHub(smooth) {
-      if (!mobile) return;
-      // nearest cycle's hub center, so looping users are never yanked across cycles
-      var top = originY - vh / 2;
-      if (cycleH) {
-        var c = viewport.scrollTop + vh / 2;
-        var k = Math.round((c - originY) / cycleH);
-        top = originY + k * cycleH - vh / 2;
-      }
-      if (smooth && !reducedMotion && viewport.scrollTo) viewport.scrollTo({ top: top, behavior: 'smooth' });
-      else viewport.scrollTop = top;
+    function hubScrollTop() {
+      var vr = viewport.getBoundingClientRect();
+      var hr = realHub.getBoundingClientRect();
+      var nowCenter = hr.top - vr.top + viewport.scrollTop + hr.height / 2;
+      // measureHub() knows the final accordion height before the CSS transition,
+      // so smooth scrolling can aim at the expanded center rather than its start.
+      nowCenter += ((hubNow.h || hr.height) - hr.height) / 2;
+      var max = Math.max(0, viewport.scrollHeight - vh);
+      return clamp(nowCenter - vh / 2, 0, max);
     }
 
-    if (hasCanvas) {
-      viewport.addEventListener('scroll', function () {
-        if (!mobile || !cycleH) return;
-        var c = viewport.scrollTop + vh / 2;
-        if (c < originY - cycleH / 2) viewport.scrollTop += cycleH;
-        else if (c > originY + cycleH / 2) viewport.scrollTop -= cycleH;
-      }, { passive: true });
+    function centerOnHub(smooth) {
+      if (!mobile) return;
+      var top = hubScrollTop();
+      if (smooth && !reducedMotion && viewport.scrollTo) viewport.scrollTo({ top: top, behavior: 'smooth' });
+      else viewport.scrollTop = top;
     }
 
     /* ---------- Loading + mosaic reveal ---------- */
@@ -863,7 +963,7 @@
       });
     }
 
-    /* ---------- Terms modal delegation for cloned loop cycles ---------- */
+    /* ---------- Terms modal delegation ---------- */
 
     document.addEventListener('click', function (e) {
       var trg = e.target.closest && e.target.closest('[data-svp-corner="terms"]');
@@ -880,10 +980,22 @@
       t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
       t.lastT = '';
     }
+    function ensureEditBadges() {
+      if (!editMode) return;
+      tiles.forEach(function (t) {
+        if (t.badge && t.badge.parentNode !== t.el) t.badge = null;
+        if (!t.badge) {
+          t.badge = document.createElement('div');
+          t.badge.className = 'svp-editbadge';
+          t.el.appendChild(t.badge);
+        }
+        updateBadge(t);
+      });
+    }
     function updateBadge(t) {
       if (t.badge) {
         var c = custom[t.idx];
-        t.badge.textContent = 'slot ' + c.slot + ' · ' + Math.round(c.scale * 100) + '% · z:' + c.z;
+        t.badge.textContent = (mobile ? 'mSlot ' + c.mSlot : 'slot ' + c.slot) + ' · ' + Math.round(c.scale * 100) + '% · z:' + c.z;
       }
     }
     function updateAllBadges() { tiles.forEach(updateBadge); }
@@ -908,52 +1020,190 @@
       bar.className = 'svp-editbar';
       var hint = document.createElement('span');
       hint.className = 'svp-editbar__hint';
-      hint.textContent = 'Drag onto clip = swap · wheel = resize · alt+drag = nudge · shift+wheel or [ ] = layer';
-      var resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'svp-editbar__btn svp-editbar__btn--ghost';
-      resetBtn.textContent = 'Reset layout';
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'svp-editbar__btn';
-      btn.textContent = 'Copy layout';
+      hint.textContent = mobile
+        ? 'Tap clip A then clip B = swap mobile order · drag onto clip also swaps'
+        : 'Drag onto clip = swap · wheel = resize · alt+drag = nudge · shift+wheel or [ ] = layer';
       bar.appendChild(hint);
-      bar.appendChild(resetBtn);
-      bar.appendChild(btn);
-      root.appendChild(bar);
 
-      tiles.forEach(function (t) {
-        var badge = document.createElement('div');
-        badge.className = 'svp-editbadge';
-        t.badge = badge;
-        t.el.appendChild(badge);
-        updateBadge(t);
+      function button(label, ghost) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'svp-editbar__btn' + (ghost ? ' svp-editbar__btn--ghost' : '');
+        b.textContent = label;
+        return b;
+      }
+
+      var undoBtn = button('Undo', true);
+      var redoBtn = button('Redo', true);
+      var resetBtn = button('Reset layout', true);
+      var pasteBtn = button('Paste layout', true);
+      var copyBtn = button('Copy layout');
+      bar.appendChild(undoBtn);
+      bar.appendChild(redoBtn);
+      bar.appendChild(resetBtn);
+      bar.appendChild(pasteBtn);
+      bar.appendChild(copyBtn);
+
+      function capture() {
+        return {
+          settings: { scale: settings.scale, push: settings.push, dur: settings.dur },
+          custom: custom.map(function (c) { return { slot: c.slot, scale: c.scale, z: c.z, dx: c.dx, dy: c.dy, mSlot: c.mSlot }; })
+        };
+      }
+      function restore(state) {
+        settings = { scale: state.settings.scale, push: state.settings.push, dur: state.settings.dur };
+        custom = state.custom.map(function (c) { return { slot: c.slot, scale: c.scale, z: c.z, dx: c.dx, dy: c.dy, mSlot: c.mSlot }; });
+        applySettings();
+        syncControls();
+        layoutAll();
+        updateAllBadges();
+      }
+
+      var undoStack = [], redoStack = [];
+      function historyButtons() {
+        undoBtn.disabled = !undoStack.length;
+        redoBtn.disabled = !redoStack.length;
+      }
+      function pushHistory(state) {
+        undoStack.push(state);
+        if (undoStack.length > 80) undoStack.shift();
+        redoStack = [];
+        historyButtons();
+      }
+      function record() { pushHistory(capture()); }
+      function undo() {
+        if (!undoStack.length) return;
+        redoStack.push(capture());
+        restore(undoStack.pop());
+        historyButtons();
+      }
+      function redo() {
+        if (!redoStack.length) return;
+        undoStack.push(capture());
+        restore(redoStack.pop());
+        historyButtons();
+      }
+      undoBtn.addEventListener('click', undo);
+      redoBtn.addEventListener('click', redo);
+
+      var controls = {};
+      function addSlider(key, label, min, max, step, format, apply) {
+        var wrap = document.createElement('label');
+        wrap.className = 'svp-editbar__control';
+        var name = document.createElement('span');
+        name.className = 'svp-editbar__label';
+        name.textContent = label;
+        var input = document.createElement('input');
+        input.type = 'range';
+        input.min = min;
+        input.max = max;
+        input.step = step;
+        var value = document.createElement('span');
+        value.className = 'svp-editbar__value';
+        wrap.appendChild(name);
+        wrap.appendChild(input);
+        wrap.appendChild(value);
+        bar.appendChild(wrap);
+        controls[key] = { input: input, value: value, format: format };
+        var session = null;
+        function begin() { if (!session) session = capture(); }
+        function end() {
+          if (!session) return;
+          pushHistory(session);
+          session = null;
+        }
+        input.addEventListener('pointerdown', begin);
+        input.addEventListener('keydown', function (e) {
+          if (/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(e.key)) begin();
+        });
+        input.addEventListener('input', function () {
+          begin();
+          apply(parseFloat(input.value));
+          applySettings();
+          layoutAll();
+          value.textContent = format(parseFloat(input.value));
+        });
+        input.addEventListener('change', end);
+        input.addEventListener('pointerup', end);
+      }
+
+      addSlider('scale', 'Scale', 0.7, 1.45, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
+        settings.scale = clamp(v, 0.7, 1.45);
+      });
+      addSlider('push', 'Push', 0.2, 1.5, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
+        settings.push = clamp(v, 0.2, 1.5);
+      });
+      addSlider('dur', 'Anim', 200, 900, 10, function (v) { return Math.round(v) + 'ms'; }, function (v) {
+        settings.dur = Math.round(clamp(v, 200, 900));
       });
 
-      btn.addEventListener('click', function () {
-        var out = custom.map(function (c) {
-          return c.slot + ',' + Math.round(c.scale * 100) + ',' + c.z + ',' + (+c.dx.toFixed(1)) + ',' + (+c.dy.toFixed(1));
-        }).join(';');
+      function syncControls() {
+        if (!controls.scale) return;
+        controls.scale.input.value = settings.scale;
+        controls.scale.value.textContent = controls.scale.format(settings.scale);
+        controls.push.input.value = settings.push;
+        controls.push.value.textContent = controls.push.format(settings.push);
+        controls.dur.input.value = settings.dur;
+        controls.dur.value.textContent = controls.dur.format(settings.dur);
+      }
+      syncControls();
+      historyButtons();
+      root.appendChild(bar);
+
+      ensureEditBadges();
+
+      copyBtn.addEventListener('click', function () {
+        var out = serializeLayout();
         copyText(out, function (ok) {
-          btn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
+          copyBtn.textContent = ok ? 'Copied!' : 'Copy failed — select manually';
           if (!ok) window.prompt('data-svp-positions:', out);
-          setTimeout(function () { btn.textContent = 'Copy layout'; }, 1600);
+          setTimeout(function () { copyBtn.textContent = 'Copy layout'; }, 1600);
         });
       });
 
+      function applyPasted(text) {
+        text = String(text || '').trim();
+        // A pasted layout must at least start like a settings header or a numeric entry.
+        if (!text || !/^(?:[a-z]+\s*=\s*[-\d.]+\s*(?:,|\|)|[-\d.]+\s*,)/i.test(text)) {
+          pasteBtn.textContent = 'Invalid layout';
+          setTimeout(function () { pasteBtn.textContent = 'Paste layout'; }, 1600);
+          return;
+        }
+        record();
+        parsePositions(text, templates.length);
+        applySettings();
+        syncControls();
+        layoutAll();
+        updateAllBadges();
+        pasteBtn.textContent = 'Pasted!';
+        setTimeout(function () { pasteBtn.textContent = 'Paste layout'; }, 1600);
+      }
+      pasteBtn.addEventListener('click', function () {
+        function fallback() {
+          var manual = window.prompt('Paste data-svp-positions layout:');
+          if (manual !== null) applyPasted(manual);
+        }
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then(applyPasted, fallback);
+        } else fallback();
+      });
+
       resetBtn.addEventListener('click', function () {
+        record();
         defaultCustom(templates.length);
         layoutAll();
         updateAllBadges();
       });
 
       function rescale(t, factor) {
+        record();
         var c = custom[t.idx];
         c.scale = clamp(c.scale * factor, 0.55, 1.65);
         layoutAll();
         updateAllBadges();
       }
       function rezone(t, dz) {
+        record();
         var c = custom[t.idx];
         c.z = clamp(c.z + dz, -30, 30);
         applyZAll();
@@ -971,16 +1221,32 @@
         if (e.shiftKey) rezone(t, dir); else rescale(t, dir > 0 ? 1.06 : 1 / 1.06);
       }, { passive: false });
       document.addEventListener('keydown', function (e) {
-        if (!editMode || !hovered) return;
+        if (!editMode) return;
+        var key = (e.key || '').toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) redo(); else undo();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && key === 'y') {
+          e.preventDefault();
+          redo();
+          return;
+        }
+        if (!hovered) return;
         if (e.key === '[') { e.preventDefault(); rezone(hovered, -1); }
         else if (e.key === ']') { e.preventDefault(); rezone(hovered, 1); }
       });
 
-      // Drag: plain/alt = nudge offset on top of the solved position;
-      // dropping onto another clip swaps solver slots and re-runs the solver.
-      var wc = null, dragStart = null;
+      // Drag: desktop plain/alt = nudge and dropping onto another clip swaps
+      // solver slots. Mobile positions are flow-owned; drag-drop and tap-A-then-
+      // tap-B both swap independent mSlot ordering.
+      var wc = null, dragStart = null, selectedMobile = null;
+      function clearMobileSelection() {
+        if (selectedMobile) selectedMobile.el.classList.remove('is-edit-selected');
+        selectedMobile = null;
+      }
       viewport.addEventListener('pointerdown', function (e) {
-        if (mobile) return;
         var el = e.target.closest && e.target.closest('[data-svp-tile]');
         if (!el) return;
         var t = tileOf(el);
@@ -989,7 +1255,7 @@
         var wr = world.getBoundingClientRect();
         wc = { x: wr.left + wr.width / 2, y: wr.top + wr.height / 2 };
         dragging = t;
-        dragStart = { x: e.clientX, y: e.clientY, ndx: custom[t.idx].dx, ndy: custom[t.idx].dy, moved: false };
+        dragStart = { x: e.clientX, y: e.clientY, ndx: custom[t.idx].dx, ndy: custom[t.idx].dy, moved: false, recorded: false };
         t.el.classList.add('is-dragging');
       });
       window.addEventListener('pointermove', function (e) {
@@ -997,6 +1263,15 @@
         var t = dragging, c = custom[t.idx];
         var dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
         if (Math.abs(dx) + Math.abs(dy) > 3) dragStart.moved = true;
+        if (mobile) {
+          var dragInner = t.el.querySelector('.svp-tile__inner');
+          if (dragInner) dragInner.style.transform = dragStart.moved ? 'translate3d(' + dx + 'px,' + dy + 'px,0) scale(1.03)' : '';
+          return;
+        }
+        if (dragStart.moved && !dragStart.recorded) {
+          record();
+          dragStart.recorded = true;
+        }
         var fine = e.altKey ? 0.25 : 1;
         if (lastR) {
           c.dx = clamp(dragStart.ndx + dx * fine / lastR.w * 100, -50, 50);
@@ -1014,26 +1289,53 @@
         dragging = null;
         t.el.classList.remove('is-dragging');
         t.el.style.zIndex = restZ(t);
+        var releaseInner = t.el.querySelector('.svp-tile__inner');
+        if (releaseInner) releaseInner.style.transform = '';
         if (!dragStart) return;
-        // drop onto another clip → swap solver slots and reflow
-        if (dragStart.moved && document.elementFromPoint) {
+
+        var under = null, other = null;
+        if (document.elementFromPoint) {
           t.el.style.pointerEvents = 'none';
-          var under = document.elementFromPoint(e.clientX, e.clientY);
+          under = document.elementFromPoint(e.clientX, e.clientY);
           t.el.style.pointerEvents = '';
           var underTile = under && under.closest ? under.closest('[data-svp-tile]') : null;
-          var other = underTile && underTile !== t.el ? tileOf(underTile) : null;
-          if (other && other.idx !== t.idx) {
-            var cs = custom[t.idx].slot;
-            custom[t.idx].slot = custom[other.idx].slot;
-            custom[other.idx].slot = cs;
-            // a swap replaces the nudge — the solver owns positions again
-            custom[t.idx].dx = 0; custom[t.idx].dy = 0;
+          other = underTile && underTile !== t.el ? tileOf(underTile) : null;
+        }
+
+        if (mobile) {
+          if (other && other.idx !== t.idx && dragStart.moved) {
+            record();
+            var ms = custom[t.idx].mSlot;
+            custom[t.idx].mSlot = custom[other.idx].mSlot;
+            custom[other.idx].mSlot = ms;
+            clearMobileSelection();
             layoutAll();
-          } else {
-            layoutAll(); // settle: keep nudge, re-sync push offsets
+          } else if (!dragStart.moved) {
+            if (selectedMobile && selectedMobile.idx !== t.idx) {
+              record();
+              var ms2 = custom[selectedMobile.idx].mSlot;
+              custom[selectedMobile.idx].mSlot = custom[t.idx].mSlot;
+              custom[t.idx].mSlot = ms2;
+              clearMobileSelection();
+              layoutAll();
+            } else if (selectedMobile === t) {
+              clearMobileSelection();
+            } else {
+              clearMobileSelection();
+              selectedMobile = t;
+              t.el.classList.add('is-edit-selected');
+            }
           }
-        } else {
+        } else if (dragStart.moved && other && other.idx !== t.idx) {
+          record();
+          var cs = custom[t.idx].slot;
+          custom[t.idx].slot = custom[other.idx].slot;
+          custom[other.idx].slot = cs;
+          // a swap replaces the nudge — the solver owns positions again
+          custom[t.idx].dx = 0; custom[t.idx].dy = 0;
           layoutAll();
+        } else {
+          layoutAll(); // settle: keep nudge, re-sync push offsets
         }
         updateAllBadges();
         dragStart = null;
@@ -1067,7 +1369,8 @@
       var wasMobile = mobile;
       mobile = vw <= MOBILE_MAX;
       margin = mobile ? 8 : 14;
-      hubGap = mobile ? 18 : 28;
+      hubGap = mobile ? 18 : (vw < 1250 ? Math.round(22 + 6 * clamp((vw - 768) / (1250 - 768), 0, 1)) : 28);
+      targetGap = mobile ? 10 : (vw < 1250 ? 10 + 4 * clamp((vw - 768) / (1250 - 768), 0, 1) : 14);
       if (mobile !== wasMobile || !built) {
         setMode();
         rebuild();
@@ -1097,6 +1400,7 @@
     function boot() {
       measure();
       lastW = vw; lastH = vh;
+      applySettings();
       layoutAll();
       centerOnHub(false);
       setupEditor();
