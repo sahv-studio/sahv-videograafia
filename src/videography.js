@@ -133,6 +133,9 @@
       e.preventDefault();
       var key = panelKey(panel);
       setOpen(openKey === key ? null : key);
+      // Do not leave mouse-triggered links in a persistent focus/pressed visual
+      // state; :active can still flicker during the press, then focus is released.
+      if (e.detail !== 0 && trigger.blur) setTimeout(function () { trigger.blur(); }, 120);
     });
     scope.querySelectorAll(TRIGGER).forEach(function (b) { if (panelFor(scope, b)) b.setAttribute('aria-expanded', 'false'); });
     scope.querySelectorAll(PANEL).forEach(function (p) { p.setAttribute('aria-hidden', 'true'); });
@@ -203,7 +206,7 @@
         first.split(',').forEach(function (kv) {
           var parts = kv.split('='), key = (parts[0] || '').trim().toLowerCase(), val = parseFloat(parts[1]);
           if (!isFinite(val)) return;
-          if (key === 'scale') settings.scale = clamp(val, 0.7, 1.45);
+          if (key === 'scale') settings.scale = clamp(val, 0.7, 2.5);
           else if (key === 'push') settings.push = clamp(val, 0.2, 1.5);
           else if (key === 'dur') settings.dur = Math.round(clamp(val, 200, 900));
         });
@@ -448,10 +451,35 @@
           var d = Math.hypot(t.x, t.y) || 1;
           t.x += (t.x / d) * 0.9;
           t.y += (t.y / d) * 0.9;
-          // screen perimeter clamping
+          // screen perimeter clamping, then immediate hub re-projection; iterating
+          // both constraints lets overlap resolution settle without hub crashes.
           t.x = clamp(t.x, x0 + t.w / 2, x1 - t.w / 2);
           t.y = clamp(t.y, y0 + t.h / 2, y1 - t.h / 2);
+          pushBoxOutHub(t, hw, hh);
         }
+      }
+    }
+
+    function pushBoxOutHub(b, hw, hh) {
+      var ex = hw + b.w / 2, ey = hh + b.h / 2;
+      if (Math.abs(b.x) >= ex || Math.abs(b.y) >= ey) return;
+      var len = Math.hypot(b.x, b.y), dx = 0, dy = -1;
+      if (len > 0.001) { dx = b.x / len; dy = b.y / len; }
+      var s = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
+      b.x = dx * s;
+      b.y = dy * s;
+    }
+
+    // Final hard guarantee after sizing, scaling, relaxation and viewport clamps:
+    // perimeter containment is attempted first, but hub clearance always wins.
+    function enforceHubClearance(R, boxes, hw, hh) {
+      for (var pass = 0; pass < 3; pass++) {
+        for (var i = 0; i < boxes.length; i++) {
+          var b = boxes[i];
+          b.x = clamp(b.x, -R.w / 2 + b.w / 2, R.w / 2 - b.w / 2);
+          b.y = clamp(b.y, -R.h / 2 + b.h / 2, R.h / 2 - b.h / 2);
+        }
+        for (var j = 0; j < boxes.length; j++) pushBoxOutHub(boxes[j], hw, hh);
       }
     }
 
@@ -512,6 +540,7 @@
           });
         }
         boxRelax(R, boxes, hw, hh, 180);
+        enforceHubClearance(R, boxes, hw, hh);
         if (solverValid(boxes, hw, hh)) out = boxes;
       }
       if (!out) {
@@ -528,6 +557,7 @@
           out.push({ idx: k, w: w2, h: w2 / a2, x: s2.x, y: s2.y });
         }
         boxRelax(R, out, hw, hh, 180);
+        enforceHubClearance(R, out, hw, hh);
       }
       return out;
     }
@@ -573,7 +603,7 @@
 
       groups.forEach(function (indices) {
         var group = document.createElement('div');
-        group.className = 'svp-mobile-group';
+        group.className = 'svp-mobile-group ' + (parts.length ? 'svp-mobile-group--bottom' : 'svp-mobile-group--top');
         var cols = [];
         var acc = [0, 0];
         for (var c = 0; c < 2; c++) {
@@ -666,10 +696,36 @@
           t.hx = b.x;
           t.hy = b.y;
         });
+        enforceRestingHubClearance();
       }
       applyTargets();
       applyZAll();
       ensureEditBadges();
+    }
+
+    // Final resting-state guarantee after solver output, global/custom scaling,
+    // saved nudges and viewport resize have all been combined. If a clip crosses
+    // the resting hub barrier, move it out radially and store the corrected
+    // nudge so copied layouts reproduce the non-overlapping result.
+    function enforceRestingHubClearance() {
+      if (!lastR) return;
+      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
+      tiles.forEach(function (t) {
+        var x = t.hx + t.ndx;
+        var y = t.hy + t.ndy;
+        var ex = hw + t.w / 2, ey = hh + t.h / 2;
+        if (Math.abs(x) < ex && Math.abs(y) < ey) {
+          var len = Math.hypot(x, y), dx = 0, dy = -1;
+          if (len > 0.001) { dx = x / len; dy = y / len; }
+          var dist = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
+          x = dx * dist;
+          y = dy * dist;
+        }
+        t.ndx = x - t.hx;
+        t.ndy = y - t.hy;
+        custom[t.idx].dx = t.ndx / lastR.w * 100;
+        custom[t.idx].dy = t.ndy / lastR.h * 100;
+      });
     }
 
     /* ---------- Resting z-index layering + hover boost ---------- */
@@ -703,20 +759,36 @@
         t.ty = t.hy + t.ndy;
       }
       if (!dw && !dh) return;
-      // Hug the expanded hub: the barrier is the menu's actual half-extents plus
-      // a comfortable pad. The push setting scales that pad instead of adding a
-      // large radial blast, so outer clips remain usable inside the viewport.
+      // True radial expansion: every clip moves away from the viewport/world
+      // center (vw/2,vh/2 in screen coordinates). Travel is intentionally modest
+      // and distance-aware, then clamped to the viewport; the expanded-hub
+      // barrier remains the final hard constraint after every separation pass.
       var pad = clamp(28 * (0.65 + 0.65 * settings.push), 20, 42);
       var hw = hubNow.w / 2 + pad, hh = hubNow.h / 2 + pad;
-      for (i = 0; i < n; i++) pushOutBarrier(tiles[i], hw, hh);
-      for (i = 0; i < n; i++) clampTargetToViewport(tiles[i]);
+      var growth = Math.max(dw, dh);
+      var radial = (12 + growth * 0.32) * settings.push;
+      var maxD = Math.hypot(vw, vh) / 2 || 1;
+      for (i = 0; i < n; i++) {
+        var tr = tiles[i];
+        var rx = tr.tx, ry = tr.ty - tr.cycY;
+        var dist = Math.hypot(rx, ry);
+        if (dist < 1) { rx = 0; ry = -1; dist = 1; }
+        // Edge clips still participate (minimum ~68% travel), instead of staying still.
+        var falloff = clamp(1.03 - (dist / maxD) * 0.35, 0.68, 1);
+        tr.tx += (rx / dist) * radial * falloff;
+        tr.ty += (ry / dist) * radial * falloff;
+      }
+      for (i = 0; i < n; i++) {
+        clampTargetToViewport(tiles[i]);
+        pushOutBarrier(tiles[i], hw, hh);
+      }
       for (var it = 0; it < 7; it++) {
         for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
           if (tiles[i].cycle === tiles[j].cycle) separate(tiles[i], tiles[j]);
         }
         for (i = 0; i < n; i++) {
-          pushOutBarrier(tiles[i], hw, hh);
           clampTargetToViewport(tiles[i]);
+          pushOutBarrier(tiles[i], hw, hh);
         }
       }
     }
@@ -1127,8 +1199,8 @@
         input.addEventListener('pointerup', end);
       }
 
-      addSlider('scale', 'Scale', 0.7, 1.45, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
-        settings.scale = clamp(v, 0.7, 1.45);
+      addSlider('scale', 'Scale', 0.7, 2.5, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
+        settings.scale = clamp(v, 0.7, 2.5);
       });
       addSlider('push', 'Push', 0.2, 1.5, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
         settings.push = clamp(v, 0.2, 1.5);
@@ -1149,6 +1221,79 @@
       syncControls();
       historyButtons();
       root.appendChild(bar);
+
+      // Hover-only chrome: the transparent bar cannot intercept tile clicks, but
+      // pointer proximity around its current rectangle safely reveals it again.
+      var hideBarTimer = 0;
+      function revealBar() {
+        clearTimeout(hideBarTimer);
+        bar.classList.add('is-revealed');
+      }
+      function queueHideBar(ms) {
+        clearTimeout(hideBarTimer);
+        hideBarTimer = setTimeout(function () {
+          if (!bar.matches(':hover') && !bar.matches(':focus-within') && !bar.classList.contains('is-dragging-bar')) {
+            bar.classList.remove('is-revealed');
+          }
+        }, ms || 750);
+      }
+      function nearBar(e, pad) {
+        var r = bar.getBoundingClientRect();
+        return e.clientX >= r.left - pad && e.clientX <= r.right + pad && e.clientY >= r.top - pad && e.clientY <= r.bottom + pad;
+      }
+      document.addEventListener('pointermove', function (e) {
+        if (nearBar(e, 42)) revealBar(); else queueHideBar(650);
+      }, { passive: true });
+      // Touch devices have no hover: the first nearby tap reveals the bar,
+      // after which its buttons and sliders receive normal pointer events.
+      document.addEventListener('pointerdown', function (e) {
+        if (nearBar(e, 24)) revealBar();
+      }, true);
+      bar.addEventListener('pointerenter', revealBar);
+      bar.addEventListener('pointerleave', function () { queueHideBar(650); });
+      bar.addEventListener('focusin', revealBar);
+      bar.addEventListener('focusout', function () { queueHideBar(900); });
+      revealBar();
+      queueHideBar(2600);
+
+      // Drag the toolbar by its hint/header strip or unused bar background.
+      var barDrag = null;
+      function placeBar(x, y) {
+        var r = bar.getBoundingClientRect();
+        var nx = clamp(x, 6, Math.max(6, vw - r.width - 6));
+        var ny = clamp(y, 6, Math.max(6, vh - r.height - 6));
+        bar.style.left = nx + 'px';
+        bar.style.top = ny + 'px';
+        bar.style.bottom = 'auto';
+        bar.style.transform = 'none';
+        try { localStorage.setItem('svp-editbar-pos', JSON.stringify({ x: nx, y: ny })); } catch (err) {}
+      }
+      try {
+        var savedPos = JSON.parse(localStorage.getItem('svp-editbar-pos') || 'null');
+        if (savedPos && isFinite(savedPos.x) && isFinite(savedPos.y)) {
+          requestAnimationFrame(function () { placeBar(savedPos.x, savedPos.y); });
+        }
+      } catch (err) {}
+      bar.addEventListener('pointerdown', function (e) {
+        if (e.target.closest('button,input,.svp-editbar__control')) return;
+        if (e.target !== bar && !e.target.closest('.svp-editbar__hint')) return;
+        e.preventDefault();
+        revealBar();
+        var r = bar.getBoundingClientRect();
+        barDrag = { x: e.clientX - r.left, y: e.clientY - r.top };
+        bar.classList.add('is-dragging-bar');
+      });
+      window.addEventListener('pointermove', function (e) {
+        if (!barDrag) return;
+        e.preventDefault();
+        placeBar(e.clientX - barDrag.x, e.clientY - barDrag.y);
+      });
+      window.addEventListener('pointerup', function () {
+        if (!barDrag) return;
+        barDrag = null;
+        bar.classList.remove('is-dragging-bar');
+        queueHideBar(1200);
+      });
 
       ensureEditBadges();
 

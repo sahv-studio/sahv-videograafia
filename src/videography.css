@@ -21,6 +21,8 @@
   --svp-hub-ms: 380ms;
   --svp-tile-ms: 500ms;
   --svp-push-dur: 420ms;
+  --svp-push-ease: cubic-bezier(0.05, 0.88, 0.2, 1);
+  --svp-menu-ease: cubic-bezier(0.05, 0.88, 0.2, 1);
   position: fixed;
   inset: 0;
   z-index: 1;
@@ -92,6 +94,7 @@ html.svp-lock body {
   gap: 10px;
   width: 100%;
 }
+.svp-root .svp-mobile-group--bottom { align-items: flex-end; }
 .svp-root .svp-mobile-col {
   flex: 1 1 0;
   display: flex;
@@ -124,7 +127,7 @@ html.svp-lock body {
   cursor: pointer;
   outline: none;
   transition:
-    transform var(--svp-push-dur) var(--svp-ease),
+    transform var(--svp-push-dur) var(--svp-push-ease),
     width var(--svp-tile-ms) var(--svp-tile-ease),
     height var(--svp-tile-ms) var(--svp-tile-ease);
 }
@@ -187,16 +190,16 @@ html.svp-lock body {
 .svp-panel {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--svp-hub-ms) var(--svp-ease);
+  transition: grid-template-rows var(--svp-hub-ms) var(--svp-menu-ease);
 }
 .svp-panel.is-open { grid-template-rows: 1fr; }
 
-/* overflow stays hidden while a panel animates open — the JS adds
-   .svp-can-scroll afterwards only if the content overflows, so no
-   temporary scrollbar flashes during the opening transition. */
+/* Panels cap their height and scroll vertically when package/content blocks
+   exceed the available menu area. */
 .svp-panel__inner {
   min-height: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   opacity: 0;
   transition: opacity 0.25s ease;
   user-select: text;
@@ -275,7 +278,23 @@ html.svp-lock body {
   font-size: 12px;
   color: #aaa;
   white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
 }
+.svp-editbar:hover,
+.svp-editbar:focus-within,
+.svp-editbar.is-revealed,
+.svp-editbar.is-dragging-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.svp-editbar__hint {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.svp-editbar.is-dragging-bar { cursor: grabbing; }
 .svp-editbar__btn {
   padding: 7px 14px;
   border: 0;
@@ -319,6 +338,17 @@ html.svp-lock body {
 }
 
 @media (max-width: 767px) {
+  .svp-panel {
+    display: block;
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height var(--svp-hub-ms) var(--svp-menu-ease);
+  }
+  .svp-panel.is-open { max-height: 52vh; }
+  @supports (height: 1svh) {
+    .svp-panel.is-open { max-height: 52svh; }
+  }
+
   .svp-editbar {
     bottom: 8px;
     padding: 8px;
@@ -374,7 +404,7 @@ html.svp-lock body {
     justify-content: center;
     width: var(--svp-hub-w);
     padding: 72px 52px;
-    transition: width var(--svp-hub-ms) var(--svp-ease);
+    transition: width var(--svp-hub-ms) var(--svp-menu-ease);
   }
   .svp-hub.is-expanded { width: var(--svp-hub-w-open); }
 
@@ -439,6 +469,29 @@ html.svp-lock body {
     background-size: 400% 400%;
     animation: svp-skeleton 15s ease infinite;
   }
+  /* Package blocks: structure only in the CDN layer; typography/colors remain
+     editable as native Webflow styles and override these layered defaults. */
+  .svp-packages {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+  .svp-package {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: left;
+  }
+  .svp-package > * { margin: 0; }
+  .svp-package__title { font-weight: 700; }
+  .svp-package__description { opacity: 0.82; }
+  .svp-package__price {
+    margin-top: 2px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
   .svp-price-row {
     display: flex;
     justify-content: space-between;
