@@ -15,7 +15,7 @@
  * order slots, wheel = proportional rescale, Alt+drag = fine post-solver nudge,
  * shift+wheel or [ / ] = z-order. Undo/redo, paste, global scale, push distance
  * and animation speed live in the toolbar. Layout persists via
- * data-svp-positions as "scale,push,dur|slot,scale,z,dx,dy,mSlot;…" and remains
+ * data-svp-positions as "scale,push,dur,influence|slot,scale,z,dx,dy,mSlot;…" and remains
  * backward-compatible with older five-field and x/y formats.
  *
  * Mobile (<=767px): finite top-to-bottom flow — top clips, hub, bottom clips.
@@ -264,8 +264,6 @@
     var hubBase = { w: 0, h: 0 };
     var hubNow = { w: 0, h: 0 };
     var zoom = null;
-    var originY = 0;
-    var sizer = null;
     var lastR = null;
     var targetGap = 14;
     var tiles = [];        // element-bound tile objects
@@ -276,7 +274,7 @@
     /* ---------- Custom layout state (per Navigator index, survives rebuilds) ---------- */
 
     var custom = [];
-    var settings = { scale: 1, push: 0.55, dur: 500 };
+    var settings = { scale: 1.5, push: 0.55, dur: 600, influence: 0.35 };
     function defaultCustom(n) {
       custom = [];
       for (var i = 0; i < n; i++) custom.push({ slot: i, scale: 1, z: 0, dx: 0, dy: 0, mSlot: i });
@@ -284,7 +282,7 @@
 
     function parsePositions(str, n) {
       defaultCustom(n);
-      settings = { scale: 1, push: 0.55, dur: 500 };
+      settings = { scale: 1.5, push: 0.55, dur: 600, influence: 0.35 };
       if (!str) return;
       str = String(str).trim();
       var entries;
@@ -297,6 +295,7 @@
           if (key === 'scale') settings.scale = clamp(val, 0.7, 2.5);
           else if (key === 'push') settings.push = clamp(val, 0.2, 1.5);
           else if (key === 'dur') settings.dur = Math.round(clamp(val, 200, 900));
+          else if (key === 'influence') settings.influence = clamp(val, 0, 1.5);
         });
         entries = str.slice(pipe + 1).split(';');
       } else {
@@ -332,7 +331,7 @@
       return (+v.toFixed(digits)).toString();
     }
     function serializeLayout() {
-      var header = 'scale=' + fmtNum(settings.scale, 2) + ',push=' + fmtNum(settings.push, 2) + ',dur=' + Math.round(settings.dur);
+      var header = 'scale=' + fmtNum(settings.scale, 2) + ',push=' + fmtNum(settings.push, 2) + ',dur=' + Math.round(settings.dur) + ',influence=' + fmtNum(settings.influence, 2);
       return header + '|' + custom.map(function (c) {
         return c.slot + ',' + Math.round(c.scale * 100) + ',' + c.z + ',' + fmtNum(c.dx, 1) + ',' + fmtNum(c.dy, 1) + ',' + c.mSlot;
       }).join(';');
@@ -373,7 +372,7 @@
 
     /* ---------- Tile construction ---------- */
 
-    function buildTile(el, idx, cycle) {
+    function buildTile(el, idx) {
       var tpl = templates[idx];
       el.classList.add('svp-tile');
       el.setAttribute('data-svp-tile', '');
@@ -400,7 +399,7 @@
         inner.appendChild(canvas);
       }
       return {
-        el: el, img: img, canvas: canvas, idx: idx, cycle: cycle || 0, cycY: 0,
+        el: el, img: img, canvas: canvas, idx: idx,
         src: resolveSrc(tpl.src, base),
         aspect: tpl.aspect || 16 / 9, fixedAspect: !!tpl.aspect,
         jx: 0, jy: 0,
@@ -424,7 +423,6 @@
       var n = templates.length;
       mobileOrgKey = '';
 
-      realHub.removeAttribute('data-svp-cycle');
       if (!realHub.parentNode) world.appendChild(realHub);
 
       var frag = document.createDocumentFragment();
@@ -433,7 +431,7 @@
         wrap.innerHTML = templates[i].html;
         var el = wrap.firstChild;
         stripIds(el);
-        var t = buildTile(el, i, 0);
+        var t = buildTile(el, i);
         tiles.push(t);
         frag.appendChild(el);
       }
@@ -760,26 +758,20 @@
       if (mobile) {
         organizeMobileTiles();
         var pos = layoutMasonry();
-        originY = 0;
         tiles.forEach(function (t) {
           var p = pos[t.idx];
           t.w = p.w; t.h = p.h;
-          t.cycY = 0;
           t.hx = p.x;
           t.hy = p.y;
           t.ndx = 0; t.ndy = 0;
         });
-        world.style.top = '';
-        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) { h.style.top = ''; });
       } else {
-        Array.prototype.forEach.call(world.querySelectorAll('[data-svp-hub]'), function (h) { h.style.top = ''; });
         var boxes = solveDesktop(lastR);
         var map = {};
         boxes.forEach(function (b) { map[b.idx] = b; });
         tiles.forEach(function (t) {
           var b = map[t.idx];
           t.w = b.w; t.h = b.h;
-          t.cycY = 0;
           t.ndx = custom[t.idx].dx / 100 * lastR.w;
           t.ndy = custom[t.idx].dy / 100 * lastR.h;
           t.hx = b.x;
@@ -831,46 +823,46 @@
 
     /* ---------- Center-out radial push on menu open ---------- */
 
-    function solveTargets() {
-      var dw = Math.max(0, (hubNow.w - hubBase.w) / 2), dh = Math.max(0, (hubNow.h - hubBase.h) / 2);
-      var n = tiles.length, i;
-      for (i = 0; i < n; i++) {
-        var t = tiles[i];
-        t.tx = t.hx + t.ndx;
-        t.ty = t.hy + t.ndy;
-      }
-      if (!dw && !dh) return;
-      // Open-state movement is intentionally unbounded by the viewport: every
-      // clip follows its own center-out ray, with quadratic near-center falloff
-      // plus a small far-edge floor. There is no sideways pair-separation pass,
-      // so far clips keep moving and nearby clips are not shoved tangentially.
+    function radialProjector(openHub) {
+      var dw = Math.max(0, (openHub.w - hubBase.w) / 2), dh = Math.max(0, (openHub.h - hubBase.h) / 2);
+      var active = !!(dw || dh);
       var pad = clamp(28 * (0.65 + 0.65 * settings.push), 20, 42);
-      var hw = hubNow.w / 2 + pad, hh = hubNow.h / 2 + pad;
+      var hw = openHub.w / 2 + pad, hh = openHub.h / 2 + pad;
       var growth = Math.max(dw, dh);
       var maxD = Math.hypot(vw, vh) / 2 || 1;
-      var radial = (56 + growth * 0.95 + maxD * 0.035) * settings.push;
-      for (i = 0; i < n; i++) {
-        var tr = tiles[i];
-        var rx = tr.tx, ry = tr.ty - tr.cycY;
+      var radialBase = 56 + growth * 0.95 + maxD * 0.035;
+      return function (t) {
+        var x = t.hx + t.ndx, y = t.hy + t.ndy;
+        if (!active) return { x: x, y: y };
+        var rx = x, ry = y;
         var dist = Math.hypot(rx, ry);
         if (dist < 1) { rx = 0; ry = -1; dist = 1; }
         var near = 1 - clamp(dist / maxD, 0, 1);
-        var travel = radial * (0.18 + 0.82 * near * near);
-        tr.tx += (rx / dist) * travel;
-        tr.ty += (ry / dist) * travel;
-        pushOutBarrier(tr, hw, hh);
-      }
+        var nearWeight = near * near;
+        var strength = settings.push * nearWeight + settings.influence * (1 - nearWeight);
+        var travel = radialBase * strength;
+        x += (rx / dist) * travel;
+        y += (ry / dist) * travel;
+        var ex = hw + t.w / 2, ey = hh + t.h / 2;
+        if (Math.abs(x) < ex && Math.abs(y) < ey) {
+          var len = Math.hypot(x, y), dx = 0, dy = -1;
+          if (len > 0.001) { dx = x / len; dy = y / len; }
+          var s = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
+          x = dx * s;
+          y = dy * s;
+        }
+        return { x: x, y: y };
+      };
     }
 
-    function pushOutBarrier(t, hw, hh) {
-      var rx = t.tx, ry = t.ty - t.cycY;
-      var ex = hw + t.w / 2, ey = hh + t.h / 2;
-      if (Math.abs(rx) >= ex || Math.abs(ry) >= ey) return;
-      var len = Math.hypot(rx, ry), dx = 0, dy = -1;
-      if (len > 0.001) { dx = rx / len; dy = ry / len; }
-      var s = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
-      t.tx = dx * s;
-      t.ty = dy * s + t.cycY;
+    function solveTargets() {
+      var project = radialProjector(hubNow);
+      for (var i = 0; i < tiles.length; i++) {
+        var t = tiles[i];
+        var target = project(t);
+        t.tx = target.x;
+        t.ty = target.y;
+      }
     }
 
     function applyTargets() {
@@ -883,6 +875,7 @@
           mt.el.style.aspectRatio = String(templates[mt.idx].aspect || mt.aspect || 16 / 9);
           mt.lastT = '';
         }
+        drawDebugVectors();
         return;
       }
       solveTargets();
@@ -895,18 +888,78 @@
         t.el.style.height = t.h.toFixed(1) + 'px';
         t.el.style.transform = 'translate3d(' + (t.tx - t.w / 2).toFixed(1) + 'px,' + (t.ty - t.h / 2).toFixed(1) + 'px,0)';
       }
+      drawDebugVectors();
+    }
+
+    var debugCanvas = null, debugOn = false;
+    function debugOpenHub() {
+      var key = menu && menu.isOpen ? menu.isOpen() : null;
+      if (key) return measureHub(key);
+      var best = null, bestArea = -1;
+      Array.prototype.forEach.call(realHub.querySelectorAll(PANEL), function (panel) {
+        var k = panelKey(panel);
+        if (!k) return;
+        var size = measureHub(k);
+        var area = size.w * size.h;
+        if (area > bestArea) { bestArea = area; best = size; }
+      });
+      return best || hubBase;
+    }
+    function drawDebugVectors() {
+      if (!debugCanvas) return;
+      var ctx = debugCanvas.getContext('2d');
+      if (!debugOn || mobile) {
+        debugCanvas.style.display = 'none';
+        ctx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
+        return;
+      }
+      debugCanvas.style.display = 'block';
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      var pw = Math.max(1, Math.round(vw * dpr)), ph = Math.max(1, Math.round(vh * dpr));
+      if (debugCanvas.width !== pw) debugCanvas.width = pw;
+      if (debugCanvas.height !== ph) debugCanvas.height = ph;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, vw, vh);
+      var project = radialProjector(debugOpenHub());
+      var cx = vw / 2, cy = vh / 2;
+      ctx.font = '10px Arial, sans-serif';
+      ctx.lineWidth = 1.25;
+      for (var i = 0; i < tiles.length; i++) {
+        var t = tiles[i];
+        var sx = cx + t.hx + t.ndx, sy = cy + t.hy + t.ndy;
+        var target = project(t);
+        var tx = cx + target.x, ty = cy + target.y;
+        var dx = tx - sx, dy = ty - sy;
+        var len = Math.hypot(dx, dy);
+        if (len < 3) continue;
+        var ang = Math.atan2(dy, dx);
+        ctx.strokeStyle = 'rgba(116, 220, 255, 0.78)';
+        ctx.fillStyle = 'rgba(116, 220, 255, 0.9)';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(tx - 8 * Math.cos(ang - 0.45), ty - 8 * Math.sin(ang - 0.45));
+        ctx.lineTo(tx - 8 * Math.cos(ang + 0.45), ty - 8 * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+        ctx.fillText(Math.round(len) + 'px', tx + 5, ty - 5);
+      }
     }
 
     /* ---------- Mobile: finite vertical scrolling ---------- */
 
     function setMode() {
       root.classList.toggle('is-scroll', mobile);
-      if (sizer) { sizer.remove(); sizer = null; }
       if (!mobile) {
         endMenuMotion();
-        world.style.top = '';
         viewport.scrollTop = 0;
-        originY = 0;
       }
     }
 
@@ -1048,7 +1101,7 @@
     }
 
     function scheduleLoads() {
-      tiles.slice().sort(function (a, b) { return Math.hypot(a.hx, a.hy - a.cycY) - Math.hypot(b.hx, b.hy - b.cycY); })
+      tiles.slice().sort(function (a, b) { return Math.hypot(a.hx, a.hy) - Math.hypot(b.hx, b.hy); })
         .forEach(function (t, i) { setTimeout(function () { loadTile(t); }, 100 + i * 40); });
     }
 
@@ -1225,20 +1278,22 @@
       var resetBtn = button('Reset layout', true);
       var pasteBtn = button('Paste layout', true);
       var copyBtn = button('Copy layout');
+      var debugBtn = button('Debug', true);
       bar.appendChild(undoBtn);
       bar.appendChild(redoBtn);
       bar.appendChild(resetBtn);
       bar.appendChild(pasteBtn);
       bar.appendChild(copyBtn);
+      bar.appendChild(debugBtn);
 
       function capture() {
         return {
-          settings: { scale: settings.scale, push: settings.push, dur: settings.dur },
+          settings: { scale: settings.scale, push: settings.push, dur: settings.dur, influence: settings.influence },
           custom: custom.map(function (c) { return { slot: c.slot, scale: c.scale, z: c.z, dx: c.dx, dy: c.dy, mSlot: c.mSlot }; })
         };
       }
       function restore(state) {
-        settings = { scale: state.settings.scale, push: state.settings.push, dur: state.settings.dur };
+        settings = { scale: state.settings.scale, push: state.settings.push, dur: state.settings.dur, influence: isFinite(state.settings.influence) ? state.settings.influence : 0.35 };
         custom = state.custom.map(function (c) { return { slot: c.slot, scale: c.scale, z: c.z, dx: c.dx, dy: c.dy, mSlot: c.mSlot }; });
         applySettings();
         syncControls();
@@ -1320,6 +1375,9 @@
       addSlider('push', 'Push', 0.2, 1.5, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
         settings.push = clamp(v, 0.2, 1.5);
       });
+      addSlider('influence', 'Push Influence', 0, 1.5, 0.01, function (v) { return v.toFixed(2) + 'x'; }, function (v) {
+        settings.influence = clamp(v, 0, 1.5);
+      });
       addSlider('dur', 'Anim', 200, 900, 10, function (v) { return Math.round(v) + 'ms'; }, function (v) {
         settings.dur = Math.round(clamp(v, 200, 900));
       });
@@ -1330,12 +1388,25 @@
         controls.scale.value.textContent = controls.scale.format(settings.scale);
         controls.push.input.value = settings.push;
         controls.push.value.textContent = controls.push.format(settings.push);
+        controls.influence.input.value = settings.influence;
+        controls.influence.value.textContent = controls.influence.format(settings.influence);
         controls.dur.input.value = settings.dur;
         controls.dur.value.textContent = controls.dur.format(settings.dur);
       }
       syncControls();
       historyButtons();
+      debugCanvas = document.createElement('canvas');
+      debugCanvas.className = 'svp-debug-vectors';
+      debugCanvas.style.display = 'none';
+      root.appendChild(debugCanvas);
       root.appendChild(bar);
+      debugBtn.setAttribute('aria-pressed', 'false');
+      debugBtn.addEventListener('click', function () {
+        debugOn = !debugOn;
+        debugBtn.classList.toggle('is-on', debugOn);
+        debugBtn.setAttribute('aria-pressed', debugOn ? 'true' : 'false');
+        drawDebugVectors();
+      });
 
       // Hover-only chrome: the transparent bar cannot intercept tile clicks, but
       // pointer proximity around its current rectangle safely reveals it again.
@@ -1660,12 +1731,14 @@
       });
     }
 
+    var initialCenterScrollTop = null;
     function boot() {
       measure();
       lastW = vw; lastH = vh;
       applySettings();
       layoutAll();
       centerOnHub(false);
+      if (mobile) initialCenterScrollTop = viewport.scrollTop;
       setupEditor();
       root.classList.add('is-ready');
       requestAnimationFrame(function () {
@@ -1674,15 +1747,15 @@
       scheduleLoads();
     }
     if (!hasCanvas) return;
+    boot();
     if (document.fonts && document.fonts.ready) {
-      var booted = false;
-      setTimeout(function () { if (!booted) { booted = true; boot(); } }, 800);
       document.fonts.ready.then(function () {
-        if (!booted) { booted = true; boot(); return; }
+        var priorScrollTop = viewport.scrollTop;
         measure();
         layoutAll();
+        if (mobile && (initialCenterScrollTop === null || Math.abs(priorScrollTop - initialCenterScrollTop) < 4)) centerOnHub(false);
       });
-    } else boot();
+    }
   }
 
   function start() {

@@ -20,7 +20,7 @@
   --svp-tile-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --svp-hub-ms: 500ms;
   --svp-tile-ms: 500ms;
-  --svp-push-dur: 500ms;
+  --svp-push-dur: 600ms;
   --svp-push-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --svp-menu-ease: cubic-bezier(0.16, 1, 0.3, 1);
   position: fixed;
@@ -63,7 +63,6 @@ html.svp-lock body {
   overscroll-behavior: contain;
 }
 .svp-root.is-zoomed .svp-viewport { overflow: hidden; }
-.svp-sizer { width: 1px; pointer-events: none; }
 
 .svp-world {
   position: absolute;
@@ -111,7 +110,6 @@ html.svp-lock body {
   transform: none !important;
   flex: none;
   content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
 }
 .svp-root.is-scroll .svp-hub {
   position: relative;
@@ -356,6 +354,19 @@ html.svp-lock body {
 .svp-editing .svp-tile.is-edit-selected .svp-tile__inner {
   outline: 2px solid #fff;
   outline-offset: 2px;
+}
+.svp-debug-vectors {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.svp-editbar__btn.is-on {
+  background: #f5f5f5;
+  color: #111;
+  border-color: #f5f5f5;
 }
 
 @media (max-width: 767px) {
