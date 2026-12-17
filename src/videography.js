@@ -36,6 +36,8 @@
   var MOSAIC_COLS = [4, 6, 9, 13, 19, 28, 40, 58, 84];
   var MOBILE_MAX = 767;
   var MAX_OVERLAP = 0.08;
+  var MAX_REST_OVERLAP = 0.35;
+  var MIN_VISIBLE_RATIO = 0.12;
   var ZONES = {
     top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0],
     'top-left': [-1, -1], 'top-right': [1, -1], 'bottom-left': [-1, 1], 'bottom-right': [1, 1]
@@ -267,6 +269,7 @@
     var lastR = null;
     var targetGap = 14;
     var tiles = [];        // element-bound tile objects
+    var visibilityRank = []; // runtime-only layering repair for heavily occluded tiles
     var templates = [];    // pristine tile templates + meta, in Navigator order
     var dragging = null;
     var hovered = null;
@@ -325,6 +328,22 @@
           if (isFinite(lz)) custom[i].z = clamp(lz, -30, 30);
         }
       });
+      normalizeOrderField('slot');
+      normalizeOrderField('mSlot');
+    }
+
+    function normalizeOrderField(field) {
+      var n = custom.length, used = {}, missing = [], i, v;
+      for (i = 0; i < n; i++) {
+        v = Math.round(custom[i][field]);
+        if (!isFinite(v) || v < 0 || v >= n || used[v]) custom[i][field] = null;
+        else {
+          custom[i][field] = v;
+          used[v] = true;
+        }
+      }
+      for (v = 0; v < n; v++) if (!used[v]) missing.push(v);
+      for (i = 0; i < n; i++) if (custom[i][field] === null) custom[i][field] = missing.shift();
     }
 
     function fmtNum(v, digits) {
@@ -777,7 +796,7 @@
           t.hx = b.x;
           t.hy = b.y;
         });
-        enforceRestingHubClearance();
+        enforceRestingLayout();
       }
       applyTargets();
       applyZAll();
@@ -785,36 +804,166 @@
     }
 
     // Final resting-state guarantee after solver output, global/custom scaling,
-    // saved nudges and viewport resize have all been combined. If a clip crosses
-    // the resting hub barrier, move it out radially and store the corrected
-    // nudge so copied layouts reproduce the non-overlapping result.
-    function enforceRestingHubClearance() {
-      if (!lastR) return;
-      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
-      tiles.forEach(function (t) {
-        var x = t.hx + t.ndx;
-        var y = t.hy + t.ndy;
-        var ex = hw + t.w / 2, ey = hh + t.h / 2;
-        if (Math.abs(x) < ex && Math.abs(y) < ey) {
-          var len = Math.hypot(x, y), dx = 0, dy = -1;
-          if (len > 0.001) { dx = x / len; dy = y / len; }
-          var dist = Math.min(dx ? ex / Math.abs(dx) : Infinity, dy ? ey / Math.abs(dy) : Infinity);
-          x = dx * dist;
-          y = dy * dist;
+    // saved nudges and viewport resize have all been combined. Resting clips are
+    // containment-first: unlike menu-open targets (which may intentionally leave
+    // the viewport), a resting clip must remain inside the visible layout rect.
+    function clampRestingCenter(t, x, y) {
+      var minX = -lastR.w / 2 + t.w / 2, maxX = lastR.w / 2 - t.w / 2;
+      var minY = -lastR.h / 2 + t.h / 2, maxY = lastR.h / 2 - t.h / 2;
+      if (minX <= maxX) x = clamp(x, minX, maxX); else x = 0;
+      if (minY <= maxY) y = clamp(y, minY, maxY); else y = 0;
+      return { x: x, y: y };
+    }
+
+    function restingHubOverlap(t, x, y, hw, hh) {
+      return Math.abs(x) < hw + t.w / 2 - 0.4 && Math.abs(y) < hh + t.h / 2 - 0.4;
+    }
+
+    function resolveRestingPosition(t, x, y, hw, hh) {
+      var p = clampRestingCenter(t, x, y);
+      if (!restingHubOverlap(t, p.x, p.y, hw, hh)) return p;
+      var ex = hw + t.w / 2 + 0.6, ey = hh + t.h / 2 + 0.6;
+      var best = null, bestCost = Infinity;
+      for (var sx = -1; sx <= 1; sx += 2) {
+        var qx = clampRestingCenter(t, sx * ex, y);
+        if (!restingHubOverlap(t, qx.x, qx.y, hw, hh)) {
+          var cx = (qx.x - x) * (qx.x - x) + (qx.y - y) * (qx.y - y);
+          if (cx < bestCost) { bestCost = cx; best = qx; }
         }
-        t.ndx = x - t.hx;
-        t.ndy = y - t.hy;
-        custom[t.idx].dx = t.ndx / lastR.w * 100;
-        custom[t.idx].dy = t.ndy / lastR.h * 100;
+      }
+      for (var sy = -1; sy <= 1; sy += 2) {
+        var qy = clampRestingCenter(t, x, sy * ey);
+        if (!restingHubOverlap(t, qy.x, qy.y, hw, hh)) {
+          var cy = (qy.x - x) * (qy.x - x) + (qy.y - y) * (qy.y - y);
+          if (cy < bestCost) { bestCost = cy; best = qy; }
+        }
+      }
+      return best || p;
+    }
+
+    function projectRestingBox(b, hw, hh) {
+      var p = resolveRestingPosition(b, b.x, b.y, hw, hh);
+      b.x = p.x;
+      b.y = p.y;
+    }
+
+    function commitRestingBox(b) {
+      b.t.ndx = b.x - b.t.hx;
+      b.t.ndy = b.y - b.t.hy;
+      custom[b.t.idx].dx = clamp(b.t.ndx / lastR.w * 100, -50, 50);
+      custom[b.t.idx].dy = clamp(b.t.ndy / lastR.h * 100, -50, 50);
+    }
+
+    function repairRestingOverlaps(hw, hh) {
+      var boxes = tiles.map(function (t) {
+        return { t: t, idx: t.idx, x: t.hx + t.ndx, y: t.hy + t.ndy, w: t.w, h: t.h };
       });
+      boxes.forEach(function (b) { projectRestingBox(b, hw, hh); });
+      for (var pass = 0; pass < 120; pass++) {
+        var worst = 0;
+        for (var i = 0; i < boxes.length; i++) {
+          for (var j = i + 1; j < boxes.length; j++) {
+            var a = boxes[i], b = boxes[j];
+            var o = overlapArea(a, b);
+            if (!o) continue;
+            var minArea = Math.min(a.w * a.h, b.w * b.h);
+            var ratio = o.ix * o.iy / minArea;
+            worst = Math.max(worst, ratio);
+            if (ratio <= MAX_REST_OVERLAP) continue;
+            var maxArea = MAX_REST_OVERLAP * minArea;
+            var needX = Math.max(0, o.ix - maxArea / Math.max(0.001, o.iy));
+            var needY = Math.max(0, o.iy - maxArea / Math.max(0.001, o.ix));
+            if (needX <= needY) {
+              var dx = b.x - a.x;
+              var sx = dx < 0 ? -1 : dx > 0 ? 1 : ((i + j) % 2 ? 1 : -1);
+              var mx = needX / 2 + 0.2;
+              a.x -= sx * mx;
+              b.x += sx * mx;
+            } else {
+              var dy = b.y - a.y;
+              var sy = dy < 0 ? -1 : dy > 0 ? 1 : ((i + j) % 2 ? 1 : -1);
+              var my = needY / 2 + 0.2;
+              a.y -= sy * my;
+              b.y += sy * my;
+            }
+            projectRestingBox(a, hw, hh);
+            projectRestingBox(b, hw, hh);
+          }
+        }
+        if (worst <= MAX_REST_OVERLAP * 1.03) break;
+      }
+      boxes.forEach(function (b) {
+        projectRestingBox(b, hw, hh);
+        commitRestingBox(b);
+      });
+    }
+
+    function visibilityRatios() {
+      var grid = 9;
+      return tiles.map(function (t) {
+        var total = 0, visible = 0;
+        for (var gy = 0; gy < grid; gy++) {
+          for (var gx = 0; gx < grid; gx++) {
+            total++;
+            var x = t.hx + t.ndx - t.w / 2 + t.w * (gx + 0.5) / grid;
+            var y = t.hy + t.ndy - t.h / 2 + t.h * (gy + 0.5) / grid;
+            if (Math.abs(x) > lastR.w / 2 || Math.abs(y) > lastR.h / 2) continue;
+            var covered = false;
+            var zt = restZValue(t);
+            for (var qi = 0; qi < tiles.length; qi++) {
+              var q = tiles[qi];
+              if (q === t) continue;
+              var zq = restZValue(q);
+              var above = zq > zt || (zq === zt && q.idx > t.idx);
+              if (!above) continue;
+              var qx = q.hx + q.ndx, qy = q.hy + q.ndy;
+              if (Math.abs(x - qx) < q.w / 2 && Math.abs(y - qy) < q.h / 2) {
+                covered = true;
+                break;
+              }
+            }
+            if (!covered) visible++;
+          }
+        }
+        return { idx: t.idx, ratio: visible / total };
+      });
+    }
+
+    function auditRestingVisibility() {
+      visibilityRank = [];
+      for (var i = 0; i < tiles.length; i++) visibilityRank[i] = 0;
+      if (mobile || !tiles.length) return;
+      var rank = 0, attempts = {};
+      for (var pass = 0; pass < tiles.length * 2; pass++) {
+        var ratios = visibilityRatios();
+        var low = ratios[0];
+        for (var ri = 1; ri < ratios.length; ri++) if (ratios[ri].ratio < low.ratio) low = ratios[ri];
+        if (!low || low.ratio >= MIN_VISIBLE_RATIO) break;
+        var count = attempts[low.idx] || 0;
+        if (count >= 2) break;
+        attempts[low.idx] = count + 1;
+        visibilityRank[low.idx] = ++rank;
+      }
+    }
+
+    function enforceRestingLayout() {
+      if (!lastR || mobile) return;
+      var hw = hubBase.w / 2 + hubGap, hh = hubBase.h / 2 + hubGap;
+      repairRestingOverlaps(hw, hh);
+      auditRestingVisibility();
     }
 
     /* ---------- Resting z-index layering + hover boost ---------- */
 
-    function restZ(t) { return String(1 + (custom[t.idx] ? custom[t.idx].z : 0)); }
+    function restZValue(t) {
+      var rescued = visibilityRank[t.idx] || 0;
+      if (rescued) return 40 + rescued;
+      return 1 + (custom[t.idx] ? custom[t.idx].z : 0);
+    }
+    function restZ(t) { return String(restZValue(t)); }
     function boostZ() {
-      var m = 0;
-      for (var i = 0; i < custom.length; i++) if (custom[i].z > m) m = custom[i].z;
+      var m = 1;
+      for (var i = 0; i < tiles.length; i++) m = Math.max(m, restZValue(tiles[i]));
       return String(m + 12);
     }
     function applyZAll() {
@@ -1295,6 +1444,8 @@
       function restore(state) {
         settings = { scale: state.settings.scale, push: state.settings.push, dur: state.settings.dur, influence: isFinite(state.settings.influence) ? state.settings.influence : 0.35 };
         custom = state.custom.map(function (c) { return { slot: c.slot, scale: c.scale, z: c.z, dx: c.dx, dy: c.dy, mSlot: c.mSlot }; });
+        normalizeOrderField('slot');
+        normalizeOrderField('mSlot');
         applySettings();
         syncControls();
         layoutAll();
@@ -1537,6 +1688,7 @@
         record();
         var c = custom[t.idx];
         c.z = clamp(c.z + dz, -30, 30);
+        if (!mobile) auditRestingVisibility();
         applyZAll();
         tiles.forEach(function (x) { if (x.idx === t.idx) updateBadge(x); });
       }
